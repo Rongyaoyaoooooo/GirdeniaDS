@@ -1,0 +1,198 @@
+"""RG DDS gameplay-only changes, applied to the ILP32 units at link time."""
+
+def add_patches(patches):
+    stage = patches.setdefault("src/game/stages/d_s_stage_methods.cpp", [])
+    stage.extend([
+        ("void dScStage_c::CheckInput() {", """extern "C" int rg_axis(int);
+extern "C" void rg_used_stick();
+extern "C" int rg_gameplay_keys(unsigned pressed);
+static u32 rgPlayerButtons(u32 keys) {
+    // Swap A/B and L/R before the DS button table. Reserve Up/Down for zoom.
+    return (keys & ~0x3c3u) | ((keys & 0x101u) << 1) | ((keys & 0x202u) >> 1);
+}
+void dScStage_c::CheckInput() {"""),
+        ("        u32 pressed = data_020a0e58[playerIndex].pressed;", """        u32 pressed = data_020a0e58[playerIndex].pressed;
+        if (!playerIndex && !isVsMode && rg_gameplay_keys(pressed)) {
+            held = rgPlayerButtons(held);
+            pressed = rgPlayerButtons(pressed);
+        }"""),
+        ("directionButtons = data_020a0e58[playerIndex].held & 0xf0;",
+         "directionButtons = held & 0xf0;"),
+        ("        playerInputState++;\n        playerIndex++;\n        control++;", """        // Use the same signed Q12 axes and polar coordinates as the DS
+        // virtual stick. Never generate a touch on the map or change touch origins.
+        if (playerIndex == 0 && !isVsMode && !gRunningKuppaScript && !touched &&
+            rg_axis(0) && rg_axis(3)) {
+            control->nx = rg_axis(1);
+            control->ny = rg_axis(2);
+            control->mag = rg_axis(3);
+            control->ang = cstd::atan2(control->nx, control->ny);
+            control->touching = 1; // player uses the analog speed curve
+            rg_used_stick(); // suppress only this frame's virtual touch indicator
+        }
+        playerInputState++;
+        playerIndex++;
+        control++;""")
+    ])
+    # A physical stick uses the player's variable speed path without drawing
+    # the touchscreen thumb circle over the map. Real stylus input still wins.
+    patches.setdefault("src/ui/hud/d_map.cpp", []).extend([
+        ("s32 dMap_c::Behavior()", 'extern "C" int rg_hide_circle();\ns32 dMap_c::Behavior()'),
+        ("u8 v = data_0209f498[gActivePlayerSlot].touching;",
+         "u8 v = rg_hide_circle() ? 0 : data_0209f498[gActivePlayerSlot].touching;")
+    ])
+    # Reuse the game's X-key handlers, restrictions and sounds. DS indexes
+    # the three views in cycle order (normal=0, distant=1, look=2).
+    patches.setdefault("src/game/player/d_a_ply_methods.cpp", []).extend([
+        ("void daPly_c::func_ov002_020ca940() {",
+         'extern "C" int rg_zoom_step();\nvoid daPly_c::func_ov002_020ca940() {'),
+        ("""    if (*(u16*)(data_0209f49e + (u8)gActivePlayerSlot * 0x18) & 0x8000) {
+        old = mUseFarCamera;
+        h = gCamera;
+        (mUseFarCamera)++;
+
+        if (mUseFarCamera > 2) {
+            mUseFarCamera = 0;
+        }""", """    u16 *pressed = (u16*)(data_0209f49e + (u8)gActivePlayerSlot * 0x18);
+    const bool physicalX = (*pressed & 0x8000) != 0;
+    int step = (!physicalX && !mPlayerNo) ? rg_zoom_step() : 0;
+    if ((step < 0 && mUseFarCamera == 2) || (step > 0 && mUseFarCamera == 1))
+        step = 0;
+    if (physicalX || step) {
+        old = mUseFarCamera;
+        h = gCamera;
+        if (step) {
+            // Moving away from either extreme must pass through normal.
+            mUseFarCamera = old ? 0 : (step < 0 ? 2 : 1);
+            if (old == 2) *pressed |= 0x8000; // release St_CameraZoom_Main
+        } else {
+            mUseFarCamera = old >= 2 ? 0 : old + 1;
+        }"""),
+        ("""            if (h->func_0200d0ac(mPlayerNo) != 0)
+                break;
+            mUseFarCamera = 2;""","""            if (h->func_0200d0ac(mPlayerNo) != 0)
+                break;
+            if (step) { mUseFarCamera = old; break; }
+            mUseFarCamera = 2;""")
+    ])
+    # Widen only render-time tests. BeforeBehavior uses the stock clipper
+    # for enemy activation, movement, collision and persistent actor flags.
+    patches.setdefault("src/runtime/actor/d_actor.cpp", []).extend([
+        ("int dActor_c::BeforeRender()", """extern "C" int rg_clip_aspect(int);
+bool rgRenderPlanes(dClipper &copy) {
+    const int aspect = rg_clip_aspect(copy.mAspectRatio);
+    if (aspect == copy.mAspectRatio || copy.mNearZ <= 0) return false;
+    // The side normals depend only on these three projection parameters.
+    // Cache them across actors and leave the top/bottom planes bit-exact.
+    static int lastAspect, lastNear, lastFov;
+    static ClipperPlane left, right;
+    if (aspect != lastAspect || copy.mNearZ != lastNear || copy.mFovAngle != lastFov) {
+        dClipper next(copy);
+        next.mAspectRatio = aspect;
+        next.UpdateFrustumPlanes();
+        left = next.mPlaneNormals[0];
+        right = next.mPlaneNormals[2];
+        lastAspect = aspect;
+        lastNear = copy.mNearZ;
+        lastFov = copy.mFovAngle;
+    }
+    copy.mPlaneNormals[0] = left;
+    copy.mPlaneNormals[2] = right;
+    return true;
+}
+
+int dActor_c::BeforeRender()"""),
+        ("""    if ((flags & 0x20) || ((flags & 8) && (flags & 2)))
+        return 0;""", """    if (flags & 0x20) return 0;
+    if ((flags & 8) && (flags & 2)) {
+        if (mClipRadius <= 0 || (mClipResult & 1)) return 0;
+        u8 plane = mClipResult;
+        dClipper wide(data_0209f43c);
+        if (!rgRenderPlanes(wide)) return 0;
+        int distance = wide.ClipSphere(mCamSpacePos, mClipRadius, &plane);
+        int limit = data_0209f274 ? mClipDistance << 1 : mClipDistance;
+        if (distance == 0x7fffffff || distance > limit) return 0;
+    }""")
+    ])
+    # Trees have their own per-node render test, independent of BeforeRender.
+    patches.setdefault("src/game/actors/d_a_tree.cpp", []).extend([
+        ("int daTree_c::Render()\n{", """extern bool rgRenderPlanes(dClipper &);
+int daTree_c::Render()
+{
+    dClipper wide(data_0209f43c);
+    rgRenderPlanes(wide);"""),
+        ("data_0209f43c.TransformAndClip(", "wide.TransformAndClip("),
+    ])
+    camera = patches.setdefault("src/engine/view/d_camera.cpp", [])
+    camera.extend([
+        ("s32 dCamera_c::func_02009e70() {", """extern "C" int rg_camera_step(int level, int allow);
+extern "C" int rg_manual_view(int level);
+extern "C" int rg_camera_yaw(int polar, int previous, int behind, int movement, int close);
+extern "C" int rg_camera_pitch(int pitch);
+s32 dCamera_c::func_02009e70() {"""),
+        ("        fp = mode->flags;\n        r4 = mode->minDist;", """        // Area triggers, boss framing, locked views and scripted states
+        // stay with the original camera. A moving wall can still redirect it.
+        // In the castle the DS selects a fixed eye even during free play.
+        // Keep that composition until the player takes control. Reuse the
+        // normal collision-tested follow mode without changing the area record.
+        if (!framing && !mFocusActor && !(mFlags & 0x400) &&
+            mMode == (CamMode *)&data_0208715c &&
+            ((gCurrentSublevel == 2 && mode == (CamMode *)&data_020873dc) ||
+             mode == (CamMode *)&data_020871ac || mode == (CamMode *)&data_020871d4) &&
+            rg_manual_view(gCurrentSublevel))
+            mode = mMode;
+        int orbit = rg_camera_step(gCurrentSublevel,
+            !framing && !mFocusActor && !(mFlags & 0x400) &&
+            (!view || view->type != 2) &&
+            mode != (CamMode *)&data_0208733c && mode != (CamMode *)&data_020873dc &&
+            mode != (CamMode *)&data_02087404 && mode != (CamMode *)&data_0208742c &&
+            mode != (CamMode *)&data_020871ac && mode != (CamMode *)&data_020871d4 &&
+            mode != &data_020874cc);
+        const int stickPitch = orbit ? rg_camera_pitch(mAngleX) : 65536;
+        fp = mode->flags;
+        r4 = mode->minDist;"""),
+        ("if (turnInput != 0 || mRecentering != 0 || mTurningToTarget != 0 ||",
+         "if (orbit || turnInput != 0 || mRecentering != 0 || mTurningToTarget != 0 ||"),
+        ("                                m = mode;\n                                if (m == (CamMode *)&data_020871ac ||",
+         """                                m = mode;
+                                if (orbit) {
+                                    mAngleY = rg_camera_yaw(mAngleY, sb, (s16)(mTargetPlayer->mAngleY + 0x8000),
+                                                            r7, dist < fp);
+                                    mInputYawLag = 0;
+                                } else if (m == (CamMode *)&data_020871ac ||"""),
+        ("                            prevDist = dist;", """                            // Restore the orbit range gradually on unobstructed terrain.
+                            // A nearby wall must be able to shorten the camera immediately.
+                            if (orbit && !mTurningToTarget && dist >= fp && dist <= r4 &&
+                                !(mFlags & 0x80200) && !turnInput) {
+                                int desired = r4 - r4/8;
+                                if (desired < fp) desired = fp;
+                                int next = dist + (desired - dist)/20;
+                                if (dist > 0x1000 && next != dist) {
+                                    Vec3_MulScalarInPlace(&offset, FX_Div(next, dist));
+                                    dist = next;
+                                }
+                            }
+                            prevDist = dist;"""),
+        ("                                mInputYawLag -= mAngleY - sb;",
+         "                                if (!orbit) mInputYawLag -= mAngleY - sb;"),
+        ("                            offset.z = t0;\n                            offset.x = 0;",
+         """                            // Pivot at the focus while keeping the zoom radius.
+                            if (stickPitch != 65536)
+                                t0 = FX_MUL(dist, FX_CosIdx((u16)stickPitch >> 4));
+                            offset.z = t0;
+                            offset.x = 0;"""),
+        ("                        if (mode != (CamMode *)&data_02087094 &&",
+         """                        if (stickPitch != 65536) {
+                            // Recompute eye height after wall correction. Apply the
+                            // original ground and ceiling tests below as usual.
+                            Vec3_Sub(&offset, &pos, &lookAt);
+                            const int i = (u16)stickPitch >> 4;
+                            const int slope = FX_Div(FX_SinIdx(i), FX_CosIdx(i));
+                            goalY = lookAt.y - FX_MUL(Vec3_HorzLen(&offset), slope);
+                        }
+                        if (mode != (CamMode *)&data_02087094 &&"""),
+        ("                        Math_Function_0203b14c(&pos.y, goalY, 0x300, 0x14000, 0x100);",
+         """                        if (stickPitch != 65536)
+                            pos.y = goalY;
+                        else
+                            Math_Function_0203b14c(&pos.y, goalY, 0x300, 0x14000, 0x100);"""),
+    ])

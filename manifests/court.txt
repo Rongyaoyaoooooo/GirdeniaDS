@@ -1,0 +1,15 @@
+android64/ilp32/court_runtime.cpp
+decomp/src/game/actors/d_a_mip.cpp
+decomp/src/game/actors/d_a_nknk.cpp
+decomp/src/game/actors/d_a_jango.cpp
+decomp/src/game/actors/d_a_obj_yajirusi.cpp
+decomp/src/KuppaScript.cpp
+decomp/src/game/player/d_a_ply_methods.cpp
+decomp/src/engine/sound/Sound.cpp
+android64/ilp32/game_frame_native.cpp
+decomp/src/runtime/actor/d_cap_enemy_arm9.cpp
+decomp/src/engine/view/d_camera.cpp
+decomp/src/game/actors/d_a_bombking.cpp
+decomp/src/Message.cpp
+decomp/src/game/actors/d_a_wanwan.cpp
+decomp/src/game/actors/d_a_obj_hatena_block.cpp

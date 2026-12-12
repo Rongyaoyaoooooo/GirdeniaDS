@@ -1,0 +1,660 @@
+diff --git a/port/hal/sdat/sdat.cpp b/port/hal/sdat/sdat.cpp
+index 269f1c8..8962936 100644
+--- a/port/hal/sdat/sdat.cpp
++++ b/port/hal/sdat/sdat.cpp
+@@ -39,10 +39,12 @@
+ #include <vector>
+ #include <string>
+ #include "sd_audio.h"
++#ifndef NTR_RGDDS
+ #include "../extracted_root.h"
+ #define WIN32_LEAN_AND_MEAN
+ #include <windows.h>
+ #include <psapi.h>
++#endif
+ 
+ #ifndef PORT_REPO_ROOT
+ #define PORT_REPO_ROOT "."
+@@ -299,6 +301,7 @@ static std::unordered_set<const sd_u8 *> g_ownRecs;
+    after the section copy so the live root always wins. */
+ /* RUNG R4's two, defined below and used by sd_sdat_reseat above them. */
+ int g_rom_root_seated;
++#ifndef NTR_RGDDS
+ extern "C" void sdat_seat_rom_residency(void);
+ 
+ 
+@@ -357,6 +360,7 @@ extern "C" void sdat_seat_rom_residency(void)
+             (void *)*(sd_u8 **)(root + 0x84));
+ }
+ 
++#endif
+ // Decode one SWAV record (12-byte header + payload) into mono s16.
+ static const WaveCache *decode_swav(const sd_u8 *rec)
+ {
+@@ -607,6 +611,7 @@ int sd_cnv_vol(int v)
+ 
+ // ---- init ---------------------------------------------------------------
+ 
++#ifndef NTR_RGDDS
+ int sdat_init(void)
+ {
+     if (g_sdat.base) return 1;
+@@ -711,6 +716,7 @@ int sdat_init(void)
+ 
+ 
+ extern "C" unsigned sd_out_frames(void);                     // out_win.cpp
++#endif
+ 
+ 
+ 
+diff --git a/port/hal/sdat/sseq.cpp b/port/hal/sdat/sseq.cpp
+index 648a877..28649c8 100644
+--- a/port/hal/sdat/sseq.cpp
++++ b/port/hal/sdat/sseq.cpp
+@@ -13,6 +13,9 @@
+ // skipping it would desync the stream and play garbage. Silence that says
+ // why beats noise that lies.
+ #include "sdat.h"
++#ifdef NTR_RGDDS
++extern void rgdds_note_started(int,int,int,int,int);
++#endif
+ 
+ #include <math.h>
+ #include <chrono>
+@@ -798,6 +801,9 @@ void start_note(Player &pl, int pi, int ti, Track &tk, int note, int vel,
+     // 0xff (track_stop) or by being blocked on it (noteFinishWait).
+     g_note[ch].ticks    = (tk.tie || ticks <= 0) ? -1 : ticks;
+     g_note[ch].released = 0;
++#ifdef NTR_RGDDS
++    rgdds_note_started(pi,ti,tk.prog,key,n.swav);
++#endif
+ }
+ 
+ // Execute one track until it must wait. Returns 0 if the track ended.
+diff --git a/port/ntr/bmd.cpp b/port/ntr/bmd.cpp
+index c01fa39..a4fa004 100644
+--- a/port/ntr/bmd.cpp
++++ b/port/ntr/bmd.cpp
+@@ -97,23 +97,44 @@ bool bmd_load(int32_t file_id, BmdModel &out) {
+     const uint32_t table = rd32(b, 0x10);
+     out.dlists.clear();
+     if (groups > 4096) return false;                    // obviously-bad header
++    std::vector<size_t> group_begin(groups + 1);
+ 
+     for (uint32_t gi = 0; gi < groups; ++gi) {
++        group_begin[gi] = out.dlists.size();
+         const size_t rec = table + gi * 8u;
+-        if (rec + 8 > b.size()) break;
++        if (rec + 8 > b.size()) return false;
+         const uint32_t count = rd32(b, rec);
+         const uint32_t ptr = rd32(b, rec + 4);
+-        if (count > 65536) break;
++        if (count > 65536) return false;
+         for (uint32_t k = 0; k < count; ++k) {
+             const size_t sub = ptr + k * 0x10u;
+-            if (sub + 0x10 > b.size()) break;
++            if (sub + 0x10 > b.size()) return false;
+             const uint32_t size = rd32(b, sub + 0x08);
+             const uint32_t data = rd32(b, sub + 0x0c);
+             if (size == 0 || data == 0) continue;
+             if (data + size > b.size() || (size & 3)) continue;
+-            out.dlists.push_back({data, size});
++            BmdModel::DisplayList list{data, size, {}};
++            const uint32_t matrix_count = rd32(b, sub);
++            const uint32_t matrix_ids = rd32(b, sub + 4);
++            const uint32_t bone_map = rd32(b, 0x2c);
++            if (matrix_count > 32 || matrix_ids > b.size()
++                    || matrix_count > b.size() - matrix_ids) return false;
++            for (uint32_t slot = 0; slot < matrix_count; ++slot) {
++                const uint8_t id = b[matrix_ids + slot];
++                if (id == 0xff) {
++                    list.matrix_bones.push_back(0xffff);
++                    continue;
++                }
++                const size_t mapping = bone_map + id * 2u;
++                if (mapping + 2 > b.size()) return false;
++                const uint16_t bone = static_cast<uint16_t>(rd16s(b, mapping));
++                if (bone >= out.num_bones) return false;
++                list.matrix_bones.push_back(bone);
++            }
++            out.dlists.push_back(std::move(list));
+         }
+     }
++    group_begin[groups] = out.dlists.size();
+ 
+     // --- materials -> textures ------------------------------------------------
+     const uint32_t p_tex = rd32(b, 0x18), p_pal = rd32(b, 0x20), p_mat = rd32(b, 0x28);
+@@ -125,20 +146,30 @@ bool bmd_load(int32_t file_id, BmdModel &out) {
+         BmdMaterial m;
+         m.texture = rd32(b, o + 0x04);
+         m.palette = rd32(b, o + 0x08);
+-        m.spe_emi = rd32(b, o + 0x24);
++        m.texture_params = rd32(b, o + 0x20);
++        m.polygon_attr = rd32(b, o + 0x24);
++        m.spe_emi = rd32(b, o + 0x2c);
+         m.dif_amb = rd32(b, o + 0x28);
+         m.name = read_name(b, rd32(b, o));
+         out.materials.push_back(std::move(m));
+     }
+ 
+     // Which material each display list uses: the bone's material-ID list.
+-    out.material_ids.clear();
+-    if (out.num_bones > 0) {
+-        const uint32_t p_bone = rd32(b, 0x08);
+-        const uint32_t ids = rd32(b, p_bone + 0x34);
+-        for (size_t i = 0; i < out.dlists.size(); ++i) {
+-            const size_t o = ids + i;
+-            out.material_ids.push_back(o < b.size() ? b[o] : 0);
++    out.material_ids.assign(out.dlists.size(), 0);
++    const uint32_t p_bone = rd32(b, 0x08);
++    for (uint32_t bone = 0; bone < out.num_bones; ++bone) {
++        const size_t record = p_bone + bone * 0x40u;
++        if (record + 0x40 > b.size()) return false;
++        const uint32_t count = static_cast<uint16_t>(rd16s(b, record + 0x30));
++        const uint32_t materials = rd32(b, record + 0x34);
++        const uint32_t display_lists = rd32(b, record + 0x38);
++        if (materials > b.size() || count > b.size() - materials
++                || display_lists > b.size() || count > b.size() - display_lists) return false;
++        for (uint32_t item = 0; item < count; ++item) {
++            const unsigned group = b[display_lists + item];
++            if (group >= groups) return false;
++            for (size_t list = group_begin[group]; list < group_begin[group + 1]; ++list)
++                out.material_ids[list] = b[materials + item];
+         }
+     }
+ 
+@@ -177,6 +208,7 @@ bool bmd_load(int32_t file_id, BmdModel &out) {
+         bt.width = d.width;
+         bt.height = d.height;
+         bt.format = d.format;
++        bt.wrap = static_cast<uint8_t>(((tflags | mat.texture_params) >> 16) & 0xf);
+         bt.name = read_name(b, rd32(b, to));
+         if (!texture_decode(d, bt.rgba)) bt.rgba.clear();
+     }
+@@ -336,24 +368,30 @@ void bmd_submit(const BmdModel &m) {
+     static const std::vector<uint8_t> kNoAnim;
+     std::vector<std::array<float, 16>> bones;
+     bmd_bone_matrices(m, g_anim ? *g_anim : kNoAnim, bones);
+-    for (size_t i = 0; i < bones.size() && i < 32; ++i)
+-        gx_set_matrix_slot(static_cast<int>(i), bones[i].data());
+ 
+     for (size_t di = 0; di < m.dlists.size(); ++di) {
+         // Material state is set around the display list, not inside it -- the
+         // lists carry only geometry, UVs and normals. This is what the game's
+         // render path does with G3_TexImageParam / G3_TexPlttBase.
+         const uint8_t mid = di < m.material_ids.size() ? m.material_ids[di] : 0;
+-        if (mid < m.materials.size())
++        if (mid < m.materials.size()) {
++            if (m.materials[mid].polygon_attr & 0x80000000u) continue;
++            gx_write_port(0x040004a4, m.materials[mid].polygon_attr);
+             gx_set_material(m.materials[mid].dif_amb, m.materials[mid].spe_emi);
++        }
+         if (mid < m.textures.size() && !m.textures[mid].rgba.empty()) {
+             const BmdTexture &t = m.textures[mid];
+-            gx_bind_texture(t.rgba.data(), t.width, t.height);
++            gx_bind_texture(t.rgba.data(), t.width, t.height, t.wrap);
+         } else {
+             gx_bind_texture(nullptr, 0, 0);
+         }
+ 
+         const BmdModel::DisplayList &dl = m.dlists[di];
++        for (size_t slot = 0; slot < dl.matrix_bones.size(); ++slot) {
++            const uint16_t bone = dl.matrix_bones[slot];
++            if (bone < bones.size())
++                gx_set_matrix_slot(static_cast<int>(slot), bones[bone].data());
++        }
+         const uint32_t words = dl.size / 4u;
+         for (uint32_t i = 0; i < words; ++i)
+             gx_write_fifo(rd32(m.data, dl.offset + i * 4u));
+diff --git a/port/ntr/gx.cpp b/port/ntr/gx.cpp
+index f014e35..4d9a55a 100644
+--- a/port/ntr/gx.cpp
++++ b/port/ntr/gx.cpp
+@@ -3015,14 +3015,14 @@ GxGpuOpaqueFn g_gpu_opaque = nullptr;
+ GxGpuAaFn g_gpu_aa = nullptr;
+ }  // namespace
+ 
+-void gx_bind_texture(const uint32_t *rgba, int width, int height) {
++void gx_bind_texture(const uint32_t *rgba, int width, int height, uint8_t wrap) {
+     g.tex_rgba = rgba;
+     g.tw = width;
+     g.th = height;
+     // The direct entry (the BMD harness path) carries no TEXIMAGE_PARAM, so it
+     // keeps the plain repeat-in-both-directions behaviour it always had; the
+     // VRAM bind below overrides this with the material's real wrap mode.
+-    g.tex_wrap = 3;
++    g.tex_wrap = wrap;
+     // AND ONE HOST PIXEL PER DS TEXEL. Every caller of this entry hands over a
+     // buffer at the DS texture's own size, so the scale is 1 unless the VRAM
+     // bind below knowingly replaced the image and says otherwise AFTER this
+diff --git a/port/ntr/include/ntr/bmd.h b/port/ntr/include/ntr/bmd.h
+index 85c7b2c..6617056 100644
+--- a/port/ntr/include/ntr/bmd.h
++++ b/port/ntr/include/ntr/bmd.h
+@@ -24,6 +24,7 @@ namespace ntr {
+ struct BmdTexture {
+     std::vector<uint32_t> rgba;
+     int width = 0, height = 0, format = 0;
++    uint8_t wrap = 0;
+     std::string name;
+ };
+ 
+@@ -33,7 +34,9 @@ struct BmdTexture {
+ struct BmdMaterial {
+     uint32_t texture = 0, palette = 0;
+     uint32_t dif_amb = 0;      // +0x28 -- diffuse, ambient, set-vertex-colour
+-    uint32_t spe_emi = 0;      // +0x24 -- specular, emission
++    uint32_t texture_params = 0;
++    uint32_t polygon_attr = 0;
++    uint32_t spe_emi = 0;      // +0x2c -- specular, emission
+     std::string name;
+ };
+ 
+@@ -44,7 +47,10 @@ struct BmdModel {
+ 
+     // Display list `i` draws with material material_ids[i]; the mapping comes
+     // from the bone's material-ID list at +0x34, which BMD_File.h documents.
+-    struct DisplayList { uint32_t offset, size; };
++    struct DisplayList {
++        uint32_t offset, size;
++        std::vector<uint16_t> matrix_bones;
++    };
+     std::vector<DisplayList> dlists;
+     std::vector<uint8_t> material_ids;
+ 
+diff --git a/port/ntr/include/ntr/gx.h b/port/ntr/include/ntr/gx.h
+index 4f29756..6f908ce 100644
+--- a/port/ntr/include/ntr/gx.h
++++ b/port/ntr/include/ntr/gx.h
+@@ -171,7 +171,7 @@ void gx_reset();
+ void gx_invalidate_textures();
+ 
+ // Bind a decoded texture for subsequent geometry. Pass null for untextured.
+-void gx_bind_texture(const uint32_t *rgba, int width, int height);
++void gx_bind_texture(const uint32_t *rgba, int width, int height, uint8_t wrap = 3);
+ 
+ // HOW A TEXEL IS CHOSEN (run hd2, the "TextureFilter" setting). 0 is nearest,
+ // the sampler this renderer has always used and the DS's own behaviour; 1 is
+diff --git a/port/ntr/include/ntr/ppu.h b/port/ntr/include/ntr/ppu.h
+index 72bee61..d80d60b 100644
+--- a/port/ntr/include/ntr/ppu.h
++++ b/port/ntr/include/ntr/ppu.h
+@@ -15,7 +15,11 @@
+ 
+ namespace ntr {
+ 
+-#ifdef NTR_HIRES
++#if defined(NTR_RGDDS)
++constexpr int RG_SCALE = 4;
++constexpr int SCREEN_W = 320 * RG_SCALE;
++constexpr int SCREEN_H = 192 * RG_SCALE;
++#elif defined(NTR_HIRES)
+ constexpr int SCREEN_W = 1024;   /* 4x the DS panel; the smokes and their
+                                     reference pixel counts stay on 256x192
+                                     (the plain ntr lib) */
+@@ -257,6 +261,11 @@ struct SubFramebuffer {
+ // bitmap OBJs, no bitmap BGs, no mosaic.
+ void ppu_scanout_sub(SubFramebuffer &fb);
+ 
++// Native 256x192 engine A composition, sharing the sub engine's priority,
++// window and colour-effect resolver. Geometry is supplied as BG0 with coverage.
++void ppu_scanout_main(SubFramebuffer &fb, const Framebuffer *geometry,
++                      const uint8_t *coverage);
++
+ bool ppu_write_bmp_sub(const char *path, const SubFramebuffer &fb);
+ 
+ // ---- THE DISPLAY CAPTURE UNIT, and the two VRAM banks it makes move ---------
+diff --git a/port/ntr/ppu_sub.cpp b/port/ntr/ppu_sub.cpp
+index ff9d0cb..be3722a 100644
+--- a/port/ntr/ppu_sub.cpp
++++ b/port/ntr/ppu_sub.cpp
+@@ -85,6 +85,9 @@
+ // character base 0.
+ 
+ #include "ntr/ppu.h"
++#ifdef NTR_RGDDS
++#include "ntr/gx.h"
++#endif
+ #include "ntr/rt.h"
+ 
+ #include "ntr/ppu_audit.h"
+@@ -99,12 +102,23 @@
+ namespace ntr {
+ namespace {
+ 
+-constexpr uint32_t kRegBase = 0x04001000u;   // engine B
+-constexpr uint32_t kVramBase = 0x06200000u;  // engine B BG VRAM
+-constexpr uint32_t kPlttBase = 0x05000400u;  // engine B BG palette
+-constexpr uint32_t kObjVram = 0x06600000u;   // engine B OBJ VRAM
+-constexpr uint32_t kObjPltt = 0x05000600u;   // engine B OBJ palette
+-constexpr uint32_t kOamBase = 0x07000400u;   // engine B OAM
++// The ordinary sub scan-out keeps these defaults. The native engine A entry
++// scopes them to A on this same rendering thread, then restores every value.
++uint32_t kRegBase = 0x04001000u;
++uint32_t kVramBase = 0x06200000u;
++uint32_t kPlttBase = 0x05000400u;
++uint32_t kObjVram = 0x06600000u;
++uint32_t kObjPltt = 0x05000600u;
++uint32_t kOamBase = 0x07000400u;
++const Framebuffer *g_native_geometry;
++const uint8_t *g_native_coverage;
++#ifdef NTR_RGDDS
++uint32_t *wide_panel;
++inline uint32_t rgba(uint32_t p) {
++    return (p & 0xff00ff00u) | ((p & 255u)<<16) | ((p>>16)&255u);
++}
++bool wide_main;
++#endif
+ /* see the note over oam_b in the sub OBJ raster */
+ uint32_t g_oam_src_b;
+ 
+@@ -120,14 +134,14 @@ constexpr uint32_t kObjVramA = 0x06400000u;
+ constexpr uint32_t kObjPlttA = 0x05000200u;
+ // GXS::LoadBGExtPltt's own destination base; slots are 0x2000 apart (its
+ // caller passes 0x6000 for BG3).
+-constexpr uint32_t kBgExtPltt = 0x06898000u;
++uint32_t kBgExtPltt = 0x06898000u;
+ // GXS::LoadOBJExtPltt's own destination base, out of the ROM rather than a
+ // doc: src/_ZN3GXS14LoadOBJExtPlttEPKvjj.cpp computes its destination as
+ // `destSlotAddr + 0x068a0000`, and src/_ZN2GX23SetBankForSubOBJExtPlttEt.cpp is
+ // what puts a bank there (VRAMCNT_I = 0x83) and sets DISPCNT_B bit 31 in the
+ // same two lines. One OBJ extended palette is sixteen slots of 256 colours,
+ // so the slot stride is 0x200 and the whole store is 0x2000.
+-constexpr uint32_t kObjExtPltt = 0x068A0000u;
++uint32_t kObjExtPltt = 0x068A0000u;
+ 
+ inline uint16_t rd16(uint32_t a) { return *reinterpret_cast<volatile uint16_t *>(a); }
+ inline uint32_t rd32(uint32_t a) { return *reinterpret_cast<volatile uint32_t *>(a); }
+@@ -160,7 +174,7 @@ PPU_SUB_INLINE uint32_t bgr555(uint16_t c) {
+    the map-based extended BG does; the only thing that changes is how a
+    sampled (px, py) turns into a colour. */
+ enum BgKind { BG_OFF, BG_TEXT, BG_AFFINE, BG_EXT_AFFINE, BG_BITMAP_256,
+-              BG_BITMAP_DIRECT };
++              BG_BITMAP_DIRECT, BG_NATIVE_3D };
+ 
+ struct BgLayer {
+     BgKind kind;
+@@ -204,10 +218,20 @@ void read_bg(BgLayer &c, int bg, uint32_t dispcnt) {
+     c.prio = cnt & 3;
+     c.bpp8 = (cnt >> 7) & 1;
+ 
++    if (kRegBase == kRegBaseA && bg == 0 && (dispcnt & 8)) {
++        c.kind = BG_NATIVE_3D;
++        c.hofs = (int)(rd16(kRegBase + 0x10) & 0x1ff);
++        return;
++    }
++
+     // FOUR bits of character base, 16K units -- G2S::GetBG0CharPtr's own
+     // (v & 0x3c) >> 2 << 14. Engine B has no DISPCNT base offset.
+     c.chars = kVramBase + (((cnt & 0x3c) >> 2) << 14);
+     c.screen = kVramBase + (((cnt & 0x1f00) >> 8) << 11);
++    if (kRegBase == kRegBaseA) {
++        c.chars += ((dispcnt >> 24) & 7) * 0x10000;
++        c.screen += ((dispcnt >> 27) & 7) * 0x10000;
++    }
+ 
+     const int sz = (cnt >> 14) & 3;
+     /* THE BITMAP ARM. `c.bpp8` is BGxCNT bit 7, which in an extended-affine
+@@ -291,6 +315,28 @@ inline uint32_t map_entry_addr(const BgLayer &c, int tx, int ty) {
+ 
+ // One BG pixel. Returns false where the layer is transparent here.
+ bool sample_bg(const BgLayer &c, int x, int y, uint32_t &out) {
++    if (c.kind == BG_NATIVE_3D) {
++#ifdef NTR_RGDDS
++        const int scale=active_h/SUB_H;
++        const int sx=((x+c.hofs+32)&511)*scale, sy=y*scale;
++        if (!g_native_geometry || !g_native_coverage || sx>=active_w) return false;
++        const auto *cov=g_native_coverage + sy*SCREEN_W + sx;
++        uint32_t bits=0;
++        for (int k=0;k<scale;++k) {
++            uint32_t row;
++            std::memcpy(&row,cov+k*SCREEN_W,4);
++            bits |= row;
++        }
++        if (!(bits & (scale==4 ? 0xffffffffu : 0xffffffu))) return false;
++        out=g_native_geometry->px[sy+scale/2][sx+scale/2];
++#else
++        const int sx = (x + c.hofs + (SCREEN_W-256)/2) & 0x1ff;
++        if (!g_native_geometry || !g_native_coverage || sx >= SCREEN_W
++            || !g_native_coverage[y * SCREEN_W + sx]) return false;
++        out = g_native_geometry->px[y][sx];
++#endif
++        return true;
++    }
+     int px, py;
+     uint16_t se;
+     int tile, fx, fy;
+@@ -1065,6 +1111,15 @@ PPU_SUB_INLINE uint32_t blend_apply(const Blend &bl, unsigned mask, uint32_t top
+ void scan_ref(SubFramebuffer &fb, uint32_t dispcnt, const uint8_t *skip,
+               ObjPixel (*obj)[256], uint8_t (*objwin)[256])
+ {
++#ifdef NTR_RGDDS
++    const bool hd=g_native_geometry!=nullptr;
++    const int border = wide_panel && wide_main==hd ? 32 : 0;
++    const int scale=hd ? active_h/SUB_H : 1;
++    const int stride=(SUB_W+2*border)*scale;
++    auto *dst=wide_panel ? wide_panel+(hd ? 0 : SCREEN_W*SCREEN_H) : nullptr;
++#else
++    constexpr int border = 0;
++#endif
+     const unsigned disp_mode = (dispcnt >> 16) & 3;
+     const bool forced_blank = (dispcnt >> 7) & 1;
+ 
+@@ -1078,6 +1133,9 @@ void scan_ref(SubFramebuffer &fb, uint32_t dispcnt, const uint8_t *skip,
+ 
+     if (disp_mode == 0 || forced_blank) {
+         // Display off is white on a DS panel, not black.
++#ifdef NTR_RGDDS
++        if (dst) std::memset(dst,255,stride*SUB_H*scale*4);
++#endif
+         for (int y = 0; y < SUB_H; ++y)
+             for (int x = 0; x < SUB_W; ++x) fb.px[y][x] = 0xFFFFFFFFu;
+         return;
+@@ -1093,10 +1151,22 @@ void scan_ref(SubFramebuffer &fb, uint32_t dispcnt, const uint8_t *skip,
+ 
+     const uint32_t backdrop = g_backdrop_ovr >= 0 ? bgr555((uint16_t)g_backdrop_ovr) : bgr555(rd16(kPlttBase));
+     const Blend bld = read_blend();
++#ifdef NTR_RGDDS
++    // The palette backdrop is itself BLDCNT target 5 when no BG or OBJ
++    // covers it. Resolve its brightness once, with no second alpha target.
++    const uint32_t fadedBackdrop = blend_apply(bld, 0x20, backdrop, 5, false, 0, 6);
++#else
++    const uint32_t fadedBackdrop = backdrop;
++#endif
+ 
+-    for (int y = 0; y < SUB_H; ++y) {
+-        for (int x = 0; x < SUB_W; ++x) {
+-            const unsigned mask = window_mask(win, x, y, objwin);
++    auto rows=[&](int first,int end) {
++    for (int y = first; y < end; ++y) {
++        for (int x = -border; x < SUB_W+border; ++x) {
++            // Keep all OAM, HUD, window and capture coordinates in the DS
++            // panel. Outside it only render backgrounds and the wider frustum.
++            const bool side = x<0 || x>=SUB_W;
++            const int edge = x<0 ? 0 : x>=SUB_W ? SUB_W-1 : x;
++            const unsigned mask = window_mask(win, edge, y, objwin);
+             // Resolve the TOP visible layer and the one directly BELOW it, which
+             // is all the colour-effect unit needs. Priority 0 is nearest; at
+             // equal priority a sprite is above a background and among
+@@ -1106,8 +1176,8 @@ void scan_ref(SubFramebuffer &fb, uint32_t dispcnt, const uint8_t *skip,
+             bool semi = false;
+             int found = 0;
+             for (int prio = 0; prio < 4 && found < 2; ++prio) {
+-                const ObjPixel &o = obj[y][x];
+-                if (o.hit && o.prio == prio && (mask & 0x10)) {
++                const ObjPixel &o = obj[y][edge];
++                if (!side && o.hit && o.prio == prio && (mask & 0x10)) {
+                     if (!found) semi = o.semi;
+                     col[found] = o.color; id[found] = 4; ++found;
+                     if (found >= 2) break;
+@@ -1116,18 +1186,83 @@ void scan_ref(SubFramebuffer &fb, uint32_t dispcnt, const uint8_t *skip,
+                     if (bgs[bg].kind == BG_OFF || bgs[bg].prio != prio) continue;
+                     if (!(mask & (1u << bg))) continue;
+                     uint32_t s;
+-                    if (sample_bg(bgs[bg], x, y, s)) {
++                    int bx=x;
++                    if (border && !g_native_geometry && bgs[2].kind==BG_TEXT) {
++                        // ASMC menu B: BG2 is the gradient / castle artwork.
++                        // The logo on BG3, text maps and OBJ keep DS positions.
++                        // Widen only the scenery outside the central towers.
++                        if (bg==2) {
++                            // Keep both roof peaks aligned with the flag
++                            // sprites. Give the outer scenery most of the
++                            // expansion, tapering to 1:1 at the towers.
++                            constexpr int margin=24;
++                            const int u=x<128 ? x : 255-x;
++                            if (u<margin) {
++                                const int w=margin+border;
++                                const int v=u+border;
++                                const int src=(v*(8*w+16*v)+w*w/2)/(w*w);
++                                bx=x<128 ? src : 255-src;
++                            }
++                        } else if (side) continue;
++                    } else if (side && bgs[bg].kind!=BG_NATIVE_3D) {
++                        // Never repeat glyphs or HUD tiles into the extra view.
++                        if (bgs[0].kind==BG_NATIVE_3D) continue;
++                        bx=edge;
++                    }
++                    if (sample_bg(bgs[bg], bx, y, s)) {
+                         col[found] = s; id[found] = bg; ++found;
+                     }
+                 }
+             }
+-            // Nothing drawn: the pixel is pure backdrop, no top layer to blend.
+             const uint32_t c = found ? blend_apply(bld, mask, col[0], id[0], semi,
+                                                    col[1], id[1])
+-                                     : backdrop;
+-            fb.px[y][x] = apply_bright(c, br);
++                                     : ((mask & 0x20) ? fadedBackdrop : backdrop);
++            const auto pixel = apply_bright(c, br);
++            if (!side) fb.px[y][x] = pixel;
++#ifdef NTR_RGDDS
++            if (!dst) continue;
++            auto *block=dst + (y*stride+x+border)*scale;
++            if (!hd) { *block=rgba(pixel); continue; }
++            // Resolve OAM and text once per DS dot. Preserve all geometry
++            // samples inside it, including under translucent sprites and fades.
++            const bool front=id[0]==0;
++            if (bgs[0].kind!=BG_NATIVE_3D || (!front && id[1]!=0)) {
++                const auto packed=rgba(pixel);
++                for(int j=0;j<scale;++j)
++                    for(int i=0;i<scale;++i) block[j*stride+i]=packed;
++                continue;
++            }
++            const int sx=((x+bgs[0].hofs+32)&511)*scale;
++            const bool direct=front && (bld.off || !(mask&32) || !(bld.first&1))
++                && (!br.mode || !br.factor);
++            for(int j=0;j<scale;++j) {
++                const int sy=y*scale+j;
++                auto *src=g_native_geometry->px[sy]+sx;
++                auto *cov=g_native_coverage+sy*SCREEN_W+sx;
++                for(int i=0;i<scale;++i) {
++                    const auto base=front ? col[1] : backdrop;
++                    const auto gx=cov[i] ? src[i] : base;
++                    auto result=gx;
++                    if (!direct) {
++                        const auto mix=front ? (cov[i] ? blend_apply(bld,mask,gx,0,false,col[1],id[1]) : base)
++                            : blend_apply(bld,mask,col[0],id[0],semi,gx,cov[i] ? 0 : 5);
++                        result=apply_bright(mix,br);
++                    }
++                    block[j*stride+i]=rgba(result);
++                    if (!side && i==scale/2 && j==scale/2) fb.px[y][x]=result;
++                }
++            }
++#endif
+         }
+     }
++    };
++#ifdef NTR_RGDDS
++    gx_parallel_rows(SUB_H,32,[](void *ctx,int start,int end) {
++        (*static_cast<decltype(rows)*>(ctx))(start,end);
++    },&rows,1);
++#else
++    rows(0,SUB_H);
++#endif
+ }
+ 
+ /* ---- THE FAST SCAN-OUT -------------------------------------------------------
+@@ -2496,6 +2631,12 @@ void caphr_report()
+ 
+ }  // namespace
+ 
++#ifdef NTR_RGDDS
++void rgdds_panel(uint32_t *panel, bool main) {
++    wide_panel=panel;
++    wide_main=main;
++}
++#endif
+ void ppu_scanout_sub(SubFramebuffer &fb)
+ {
+     // The audit's per-frame seam. This is the one scan-out the live harness
+@@ -2518,6 +2659,14 @@ void ppu_scanout_sub(SubFramebuffer &fb)
+         obj_decide(dispcnt, skip);
+     else
+         std::memset(skip, 0, sizeof skip);
++#ifdef NTR_RGDDS
++    if (wide_panel) {
++        static ObjPixel upper_obj[192][256];
++        static uint8_t upper_win[192][256];
++        scan_ref(fb, dispcnt, skip, upper_obj, upper_win);
++        return;
++    }
++#endif
+     if (twod_old_on())
+         scan_ref(fb, dispcnt, skip, g_obj, g_objwin);
+     else if (!shown || twod_nocache_on())
+@@ -2537,6 +2686,27 @@ void ppu_scanout_sub(SubFramebuffer &fb)
+     }
+ }
+ 
++void ppu_scanout_main(SubFramebuffer &fb, const Framebuffer *geometry,
++                      const uint8_t *coverage)
++{
++    // The native bootstrap renders at the source panel resolution. This entry
++    // uses separate OBJ scratch storage, so engine B's cached raster stays valid.
++    static ObjPixel main_obj[192][256];
++    static uint8_t main_objwin[192][256];
++    uint8_t skip[128] = {};
++    const uint32_t saved[] = {kRegBase, kVramBase, kPlttBase, kObjVram,
++        kObjPltt, kOamBase, kBgExtPltt, kObjExtPltt, g_oam_src_b};
++    kRegBase = kRegBaseA; kVramBase = 0x06000000; kPlttBase = 0x05000000;
++    kObjVram = kObjVramA; kObjPltt = kObjPlttA; kOamBase = kOamBaseA;
++    kBgExtPltt = 0x06880000; kObjExtPltt = 0x06890000; g_oam_src_b = 0;
++    g_native_geometry = geometry; g_native_coverage = coverage;
++    scan_ref(fb, rd32(kRegBase), skip, main_obj, main_objwin);
++    g_native_geometry = nullptr; g_native_coverage = nullptr;
++    kRegBase = saved[0]; kVramBase = saved[1]; kPlttBase = saved[2];
++    kObjVram = saved[3]; kObjPltt = saved[4]; kOamBase = saved[5];
++    kBgExtPltt = saved[6]; kObjExtPltt = saved[7]; g_oam_src_b = saved[8];
++}
++
+ bool ppu_write_bmp_sub(const char *path, const SubFramebuffer &fb)
+ {
+     std::FILE *f = std::fopen(path, "wb");
+diff --git a/port/ntr/smooth.cpp b/port/ntr/smooth.cpp
+index f68c98a..c9cfb75 100644
+--- a/port/ntr/smooth.cpp
++++ b/port/ntr/smooth.cpp
+@@ -1626,14 +1626,18 @@ void smooth_crack_picture() { ++g_ck_pic; }
+    walker (_ZN14Absorb02043fdc13func_02043fdcEPNS_21ProcessListDescriptorE) keeps the node it is running in data_020a4b68; the
+    node's owner (+8) is the actor, its class id the u16 at +0x0c. A build that
+    has no such global (a test exe without the game) reads a null instead. */
+-extern "C" void *data_020a4b68;
+-extern "C" void *g_smooth_ck_no_node = 0;
++extern "C" uint32_t data_020a4b68;
++extern "C" uint32_t g_smooth_ck_no_node = 0;
+ #pragma comment(linker, "/alternatename:_data_020a4b68=_g_smooth_ck_no_node")
+ namespace {
+ uint32_t ck_actor_now() {
+-    const unsigned char *node = (const unsigned char *)data_020a4b68;
++    const unsigned char *node = reinterpret_cast<const unsigned char *>(
++        static_cast<uintptr_t>(data_020a4b68));
+     if (!node) return 0xFFFFu;
+-    const unsigned char *owner = *(const unsigned char *const *)(node + 8);
++    uint32_t owner_address;
++    std::memcpy(&owner_address, node + 8, sizeof owner_address);
++    const unsigned char *owner = reinterpret_cast<const unsigned char *>(
++        static_cast<uintptr_t>(owner_address));
+     if (!owner) return 0xFFFEu;
+     return *(const uint16_t *)(owner + 0x0c);
+ }

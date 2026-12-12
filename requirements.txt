@@ -1,0 +1,2 @@
+llvmlite==0.46.0
+ndspy==4.2.0

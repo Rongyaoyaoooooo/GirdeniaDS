@@ -1,0 +1,43 @@
+# GirdeniaDS
+
+**面向 RG DDS 开发的 Android 原生双屏移植项目**  
+A native dual-screen Android port of Super Mario 64 DS, developed primarily for the RG DDS.
+
+GirdeniaDS 以神游中文版为适配目标，基于 Tango 的 [PC 移植工程](https://github.com/tangosdev/sm64ds-pc-port)和[反编译工程](https://github.com/tangosdev/sm64ds-decomp)。游戏逻辑在 ARM64 上原生执行，上屏负责主画面，下屏负责触控与地图。项目独立开发，与任天堂、神游科技及掌机厂商没有隶属或授权关系。
+
+**开发者源码预览** · [构建说明](BUILDING.md) · [授权与分发边界](NOTICE.md) · [贡献指南](CONTRIBUTING.md)
+
+> **仅发布源码，请使用自己的正版游戏自行构建。** 需要自行从正版神游中文版卡带转储 ASMC revision 0，按[构建指南](BUILDING.md)在本地生成 APK。
+>
+> **Source only.** Build locally with your own legally obtained iQue Chinese cartridge dump (ASMC revision 0). No ROM, assets or prebuilt APK are distributed.
+
+## 双屏与操控
+
+| 功能 | RG DDS 适配 |
+| --- | --- |
+| 上屏 | 5∶3 关卡视野，最高 1280×768 内部渲染。拓宽左右绘制范围，保留原有敌人活动和碰撞判定 |
+| 下屏 | 独立画面、地图与触控。切回桌面时释放下屏，恢复游戏时重新连接 |
+| 帧率 | 目标 30 FPS，保持原游戏速度 |
+| 左摇杆 | 轻推慢走，满推奔跑 |
+| 右摇杆 | L3 切换现代、DS 和经典分档镜头，R3 回正 |
+| 十字键 | 游玩时上调近、下调远 |
+| 动作键 | 游玩时 A 跳跃、B 吐舌或攻击，L/R 互换。菜单保留 A 确认、B 取消 |
+
+## 使用范围
+
+仅支持自备的神游中文版 ASMC 修订版 0。构建和首次运行均需本地卡带转储。本仓库只分发适配源码、补丁、文件清单和构建工具。没有 ROM、预编译游戏、游戏截图、商标图案、前端语音或提取资源。请勿在 Issue、发布附件或自动构建产物中上传这些内容。
+
+这是开发中的移植。私人测试版本覆盖了开场、城堡庭院、城堡内部和部分关卡，未完成全收集验证。音乐、音效、特殊镜头和关卡覆盖仍有缺口。其他双屏设备未经验证。新包使用独立应用 ID，不继承私人版存档。
+
+## 仓库结构
+
+- `android64/app` 包含 Android 界面、双屏窗口和文件导入。
+- `android64/ilp32` 包含 ARM64 构建、32 位对象布局适配、输入、音频和本地数据处理。
+- `patches/rgdds.patch` 调整上游图形和声音接口。
+- `manifests` 仅列出参与编译的源文件路径。
+- `prepare.py` 在仓库外准备固定版本的依赖，`build_local.py` 用自备数据生成私人测试版。
+
+## 许可
+
+GirdeniaDS 新增的原创代码采用 [MIT](LICENSE) 许可。上游原有代码和第三方组件保留各自许可。MIT 许可不涵盖原作或由游戏数据生成的内容。详见 [NOTICE.md](NOTICE.md)。
+

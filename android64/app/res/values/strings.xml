@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GirdeniaDS</string>
+    <string name="choose_rom">导入神游 ROM</string>
+    <string name="rom_prompt">选择本机的神游中文版 .nds 文件</string>
+    <string name="loading">正在校验 ROM…</string>
+</resources>
