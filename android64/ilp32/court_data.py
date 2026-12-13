@@ -344,6 +344,11 @@ def generate(rom, rows, roots=()):
             continue
         at=destinations.get(n,locate(i,a))
         size=f-a
+        # Interior labels can denote components, not array boundaries.
+        if i==2 and a==0x20ff0d4:size=2*12  # sign translation vectors
+        if i==84 and a==0x213030c:size=10*4  # Piranha death particle X/Z
+        # Two ambiguous interior labels split the four fx32 Goomba heights.
+        if i==84 and a==0x2130208:size=4*4
         if i==102 and a==0x214e188:size=6*12  # SimpleBgAssets
         if i==91 and a==0x2135024:size=7*12  # SimpleLiftAssets
         if i==79 and a==0x2128058:size=2*12  # fortress walls

@@ -1,0 +1,42 @@
+"""Check linked section sizes against gameplay consumers, in bytes."""
+import re
+
+TABLES = {
+    'data_ov002_020ff01c':4*2,  # attacker-specific knockback
+    'data_ov002_020ff040':16, 'data_ov002_020ff050':16,
+    'data_ov002_020ff078':6*4,  # coin friction by floor class
+    'data_ov002_020ff0d0':2*2,
+    'data_ov002_0210ca0c':3*4,  # countdown from 3 to 1
+    **{f'data_ov002_{a:08x}':5*4 for a in (0x2100320,0x2100334,0x2100348)},
+    'data_ov063_0211e26c':4,
+    'data_ov063_0211e270':3*4,
+    'data_ov063_0211e27c':4*4, 'data_ov063_0211e28c':4*4,
+    'data_ov079_021275dc':2*4, 'data_ov079_021275e4':2*4,
+    'data_ov079_02127bf0':2*4,
+    'data_ov091_02135024':7*12, 'data_ov095_021374a0':7*12,
+    'data_ov002_020ff0d4': 2*12,  # two Vector3 translations
+    'data_ov002_0210b498': 11*4,  # positional sound indices
+    'data_ov002_0210c080': 7*12,  # sound object rows
+    'data_ov084_02130204': 4,
+    **{f'data_ov084_{a:08x}':4*4 for a in range(0x2130208,0x2130269,16)},
+    **{f'data_ov084_{a:08x}':10*4 for a in (0x213029c,0x21302c4,0x213030c,0x2130334)},
+}
+
+def check_tables(text, assembly):
+    sizes={n:int(k,16) for k,n in re.findall(
+        r'^[ \t]*\w+\s+\w+\s+([0-9a-f]+)\s+\d+[ \t]+.*?court-data\.o:\(\.\w+\.court_(\w+)\)',text,re.M)}
+    errors=[f'{n}: need {length}, linked {sizes.get(n)}'
+            for n,length in TABLES.items() if sizes.get(n,0)<length]
+    # Read CLPS headers in the generated source, then independently
+    # verify the final linker allocated every declared 8-byte surface.
+    headers=re.findall(r'^\.section \.\w+\.court_(\w+),[^\n]+\n(?:(?!\.section).)*?^\w+:\n\.byte (67,76,80,83,.*?$)',assembly,re.M|re.S)
+    if not headers:
+        errors.append('No CLPS headers found')
+    for name,row in headers:
+        head=bytes(map(int,row.split(',')))
+        length=8+8*int.from_bytes(head[6:8],'little')
+        if len(head)<8 or head[4:6]!=b'\x08\x00' or sizes.get(name,0)<length:
+            errors.append(f'{name}: CLPS need {length}, linked {sizes.get(name)}')
+    if errors:
+        raise ValueError('Incomplete actor tables: '+', '.join(errors))
+    return len(TABLES)+len(headers)

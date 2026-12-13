@@ -374,3 +374,7 @@ bool sm64ds_native_save_frames() {
     }
     return saved;
 }
+
+extern "C" void rg_pile_recovery(int x,int y,int z,int floor) {
+    std::fprintf(stderr,"[pile-recovery] xyz=%d,%d,%d floor=%d\n",x,y,z,floor);
+}

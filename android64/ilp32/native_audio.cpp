@@ -59,6 +59,16 @@ extern "C" std::uint32_t sm64ds_audio_activate(std::uint32_t nextGroup, std::uin
     validatedEntries += audioGroupEntries[group];
     return 1; // Metadata activation, never playback or decoded audio residency.
 }
+extern "C" void sm64ds_audio_at(unsigned arc,unsigned id,int x,int y,int z) {
+#ifdef SM64DS_COURT
+    if(ready) {
+        int gain,pan;
+        if(!soundPosition(arc,id,x,y,z,gain,pan)) return;
+        int p=playEffect(arc,id,bank);
+        if(p>=2) setSoundPosition(p,arc,id,gain,pan);
+    }
+#endif
+}
 extern "C" std::uint32_t sm64ds_audio_reject(std::uint32_t archive, std::uint32_t index) {
 #ifdef SM64DS_COURT
     if (ready) playEffect(archive,index,bank);
@@ -74,23 +84,24 @@ extern "C" std::uint32_t sm64ds_audio_hold(unsigned handle,unsigned archive,unsi
     return 0;
 }
 #ifdef SM64DS_COURT
+// The ILP32 wrappers receive a game-side Vector3 pointer, not a native
+// pointer-sized parameter. Copy the coordinates before returning to gameplay.
+static unsigned holdMovement(unsigned handle,unsigned arc,unsigned id,unsigned position,int speedGain=127) {
+    if(!ready) return 0;
+    int v[3]={};
+    if(position) std::memcpy(v,reinterpret_cast<const void*>(std::uintptr_t(position)),sizeof(v));
+    return holdSound(handle,arc,id,bank,v[0]>>12,v[1]>>12,v[2]>>12,speedGain);
+}
 // ILP32 movement wrappers. The original functions registered the effect as a
 // one-shot and waited for the NNS heap to stop it. That heap is not running.
 extern "C" unsigned __wrap_func_0201226c(unsigned handle,unsigned arc,unsigned id,
-                                         unsigned /*position*/,int speed,int /*fade*/) {
-    if(!ready) return 0;
-    const unsigned token=holdSound(handle,arc,id,bank,0,0,0);
-    if(token) {
-        const int gain=24+std::clamp(speed>>12,0,40)*103/40;
-        const auto *file=fileFor(SDAT_REC_SEQARC,arc);
-        sd_seq_set_volume_db10(token&15,sd_cnv_vol(file[0x20+12*id+6])+sd_cnv_vol(gain));
-    }
-    return token;
+                                         unsigned position,int speed,int /*fade*/) {
+    const int gain=24+std::clamp(speed>>12,0,40)*103/40;
+    return holdMovement(handle,arc,id,position,gain);
 }
 extern "C" unsigned __wrap_func_02012194(unsigned handle,unsigned arc,unsigned id,
-                                         int mask,int pitch,unsigned /*position*/,int /*fade*/) {
-    if(!ready) return 0;
-    const unsigned token=holdSound(handle,arc,id,bank,0,0,0);
+                                         int mask,int pitch,unsigned position,int /*fade*/) {
+    const unsigned token=holdMovement(handle,arc,id,position);
     if(token) sd_seq_set_track_pitch(token&15,mask,pitch);
     return token;
 }

@@ -108,6 +108,7 @@ def main():
                     'decomp/src/ui/hud/d_map.cpp','decomp/src/game/player/d_a_ply_methods.cpp',
                     'decomp/src/Message.cpp','decomp/src/runtime/actor/d_actor.cpp',
                     'decomp/src/game/actors/d_a_tree.cpp',
+                    'decomp/src/game/actors/d_a_set_se.cpp','decomp/src/game/actors/d_a_sound_obj.cpp',
                     '--mmio','native','--initializers','modules','--report',control_report],
                    env=dict(os.environ,RGDDS_DUAL_STICK='1'),cwd=ROOT,check=True)
     for row in json.loads(control_report.read_text())['results']:
@@ -127,6 +128,8 @@ def main():
             return main()
     report=dict(binary=base+'sm64ds-court',linked=not result.returncode,missing=missing,fast=args.fast)
     if not result.returncode:
+        from check_actor_tables import check_tables
+        report['checked_tables']=check_tables((BUILD/'court.map').read_text(),(BUILD/'court-data.S').read_text())
         report['sha256']=hashlib.sha256((BUILD/'sm64ds-court').read_bytes()).hexdigest()
     (BUILD/'court-build.json').write_text(json.dumps(report,indent=2))
     print('missing',len(missing),log[:240],report.get('sha256',''))

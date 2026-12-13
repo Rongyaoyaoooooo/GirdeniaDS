@@ -4,6 +4,7 @@ int gSubSoundID=-1, gMusicVolume=127<<12, gSubVolume=127<<12;
 extern "C" {
 std::uint32_t gRunningKuppaScript;
 std::int8_t gCurrentSublevel;
+unsigned data_02099fa8=90, data_02099fac=550;
 unsigned scene=3;
 unsigned sm64ds_active_scene() { return scene; }
 int current=-1;
@@ -61,6 +62,42 @@ static bool slip(bool change) {
     std::printf("slip change=%d peak=%d stopped=%d last=%d\n",int(change),peak,stopped,last);
     return peak>128 && stopped==(change ? 20 : 21) && last>=18 && last<40;
 }
+// Two lifts share one sequence. Reversing actor order must not move
+// the perceived source. Compare actual stereo output, not just slot ids.
+static unsigned lifts(int order) {
+    sd_mix_reset();
+    sd_seq_reset();
+    current=-1; scene=3; gCurrentSublevel=6;
+    unsigned a=0,b=0,hash=2166136261u,peak=0;
+    for(int tick=0;tick<90;tick++) {
+        if(!(tick&1)) {
+            if(order==1) b=holdSound(b,3,141,33,350,0,0);
+            a=holdSound(a,3,141,33,-60,0,0);
+            if(order==2) b=holdSound(b,3,141,33,350,0,0);
+            if(!a || (order && b!=a)) return 0;
+        }
+        short out[1600];
+        sm64ds_mix_frame(out);
+        for(short x:out) {
+            hash=(hash^unsigned(x))*16777619u;
+            peak=std::max(peak,unsigned(std::abs(int(x))));
+        }
+    }
+    std::printf("lifts order=%d hash=%08x peak=%u\n",order,hash,peak);
+    return peak ? hash : 0;
+}
+static bool changeLevel() {
+    sd_mix_reset();sd_seq_reset();current=-1;scene=3;gCurrentSublevel=6;
+    short out[1600];
+    unsigned old=holdSound(0,3,141,33,0,0,0);
+    sm64ds_mix_frame(out);
+    gCurrentSublevel=7;
+    unsigned next=holdSound(0,3,141,33,0,0,0);
+    sm64ds_mix_frame(out);
+    bool live=sd_seq_active(next&15);
+    std::printf("swap old=%u next=%u live=%d\n",old,next,int(live));
+    return old && next && old!=next && live;
+}
 int main(int argc,char **argv) {
     if(argc!=2 || !sm64ds_native_audio_open(argv[1])) return 1;
     bool ok=true;
@@ -71,5 +108,8 @@ int main(int argc,char **argv) {
     for(int i:{70,71,75}) ok&=measure(-1,i,2100);
     ok&=slip(false);
     ok&=slip(true);
+    unsigned single=lifts(0),farFirst=lifts(1),nearFirst=lifts(2);
+    ok&=single && single==farFirst && single==nearFirst;
+    ok&=changeLevel();
     return ok ? 0 : 2;
 }

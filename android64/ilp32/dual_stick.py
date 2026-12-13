@@ -43,6 +43,35 @@ void dScStage_c::CheckInput() {"""),
     # Reuse the game's X-key handlers, restrictions and sounds. DS indexes
     # the three views in cycle order (normal=0, distant=1, look=2).
     patches.setdefault("src/game/player/d_a_ply_methods.cpp", []).extend([
+        ("int daPly_c::Behavior() {", 'extern "C" void rg_pile_recovery(int,int,int,int);\nint daPly_c::Behavior() {'),
+        ("""    func_ov002_020c2db8();
+
+    if (mIsInShallowWater != 0)""", """    func_ov002_020c2db8();
+
+    // A missed moving-floor contact must not carry a ground pound
+    // through the pile and the terrain underneath it. Only retry inside
+    // the solid core, and require a real floor from the collision mesh.
+    if (gCurrentSublevel == 6 && mIsAirborne && !mSkipGroundUpdate &&
+        mVertSpeed < 0 && IsState(data_ov002_021105a4)) {
+        dActor_c *pile = 0;
+        while ((pile = dActor_c::FindWithActorID(27, pile)) != 0) {
+            const int dx = (mPosX - pile->mPosX) >> 12;
+            const int dz = (mPosZ - pile->mPosZ) >> 12;
+            const int dy = (mPosY - pile->mPosY) >> 12;
+            if (dy >= 188 || dy < -400 || dx*dx + dz*dz > 48*48) continue;
+            dBgCh_Gnd probe;
+            Vector3 start(mPosX, pile->mPosY + (240<<12), mPosZ);
+            probe.SetObjAndPos(start, this);
+            if (!probe.DetectClsn() || probe.clsnY < pile->mPosY ||
+                probe.clsnY <= mPosY + (8<<12)) continue;
+            rg_pile_recovery(mPosX,mPosY,mPosZ,probe.clsnY);
+            mPosY = probe.clsnY + (2<<12);
+            mVertSpeed = -0x1000;
+            break;
+        }
+    }
+
+    if (mIsInShallowWater != 0)"""),
         ("void daPly_c::func_ov002_020ca940() {",
          'extern "C" int rg_zoom_step();\nvoid daPly_c::func_ov002_020ca940() {'),
         ("""    if (*(u16*)(data_0209f49e + (u8)gActivePlayerSlot * 0x18) & 0x8000) {

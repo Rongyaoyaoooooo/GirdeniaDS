@@ -4,6 +4,7 @@
 #include "Sound.h"
 #include "nnsys/snd/player.h"
 extern "C" {
+void sm64ds_audio_at(u32,u32,int,int,int);
 u32 sm64ds_audio_ready();
 u32 sm64ds_audio_activate(u32, u32);
 u32 sm64ds_audio_reject(u32, u32);
@@ -31,13 +32,16 @@ void LoadGroupAndSetBank(int group, int bank) {
     if (!sm64ds_audio_activate(group, bank)) sm64ds_platform_panic(801);
     currentGroup = group; currentBank = bank;
 }
-void Play(u32 archive, u32 index, const Vector3 &) { sm64ds_audio_reject(archive, index); }
+void Play(u32 archive, u32 index, const Vector3 &pos) {
+    sm64ds_audio_at(archive,index,pos.x>>12,pos.y>>12,pos.z>>12);
+}
 int PlayLong(u32 handle, u32 archive, u32 index, const Vector3 &pos, s16) {
     return sm64ds_audio_hold(handle,archive,index,pos.x>>12,pos.y>>12,pos.z>>12);
 }
-u32 PlayCharVoice(u32 character, u32 sound, const Vector3 &) {
+u32 PlayCharVoice(u32 character, u32 sound, const Vector3 &pos) {
     if (character >= 8) return 0;
-    return sm64ds_audio_reject(1, sound + data_02075250[character]);
+    Play(1, sound + data_02075250[character], pos);
+    return 0;
 }
 }
 int Player_PlaySoundEffect(NNSSndHandle *handle, int archive, int index) {

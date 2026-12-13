@@ -1,5 +1,10 @@
 # GirdeniaDS
 
+> [!IMPORTANT]
+> **本项目尚未完成完整游戏测试。** 目前仅验证了部分流程，尚未确认能从头到尾通关或完成全收集。试玩前请备份存档。
+>
+> **Full-game testing is still incomplete.** Only selected sections have been tested. Neither a full playthrough nor 100% completion has been verified. Back up your saves before testing.
+
 **面向 RG DDS 开发的 Android 原生双屏移植项目**  
 A native dual-screen Android port of Super Mario 64 DS, developed primarily for the RG DDS.
 
@@ -10,6 +15,12 @@ GirdeniaDS 以神游中文版为适配目标，基于 Tango 的 [PC 移植工程
 > **仅发布源码，请使用自己的正版游戏自行构建。** 需要自行从正版神游中文版卡带转储 ASMC revision 0，按[构建指南](BUILDING.md)在本地生成 APK。
 >
 > **Source only.** Build locally with your own legally obtained iQue Chinese cartridge dump (ASMC revision 0). No ROM, assets or prebuilt APK are distributed.
+
+## 0.10.10 开发预览
+
+- 修复板栗仔受击判定、手持路牌的位置和食人花死亡粒子数据。为炸弹兵战场的木桩重压增加地面复查。
+- 调整位置音效的距离衰减和声像，修复同类循环声互相覆盖、切关时误停新声源的问题。
+- 构建时检查 33 张关键数据表和 64 个碰撞属性块的长度。
 
 ## 双屏与操控
 
@@ -27,7 +38,7 @@ GirdeniaDS 以神游中文版为适配目标，基于 Tango 的 [PC 移植工程
 
 仅支持自备的神游中文版 ASMC 修订版 0。构建和首次运行均需本地卡带转储。本仓库只分发适配源码、补丁、文件清单和构建工具。没有 ROM、预编译游戏、游戏截图、商标图案、前端语音或提取资源。请勿在 Issue、发布附件或自动构建产物中上传这些内容。
 
-这是开发中的移植。私人测试版本覆盖了开场、城堡庭院、城堡内部和部分关卡，未完成全收集验证。音乐、音效、特殊镜头和关卡覆盖仍有缺口。其他双屏设备未经验证。新包使用独立应用 ID，不继承私人版存档。
+RG DDS 私人测试版已验证开场、城堡庭院、城堡内部和部分关卡。本次回归测试覆盖炸弹兵战场和第二关的部分路线。音乐、音效、特殊镜头和关卡覆盖仍有缺口。其他双屏设备未经验证。新包使用独立应用 ID，不继承私人版存档。
 
 ## 仓库结构
 

@@ -598,7 +598,7 @@ public final class MainActivity extends Activity implements DisplayManager.Displ
                     eventSize=index.length();
                     events=new FileOutputStream(index,true);
                 }
-                write("[app] start version=0.10.7 qa="+qa);
+                write("[app] start version=0.10.10 qa="+qa);
             } catch (java.io.IOException e) { Log.w("SM64DSNative","Log unavailable",e); }
         }
         private FileOutputStream rotate(String kind,int count) throws java.io.IOException {

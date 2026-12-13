@@ -10,6 +10,7 @@ unsigned char port_arm7_attack_table[19], port_arm7_scan_order[16];
 int sm64ds_current_score();
 extern std::uint32_t gRunningKuppaScript;
 extern std::int8_t gCurrentSublevel;
+extern unsigned data_02099fa8,data_02099fac;
 std::uint32_t sm64ds_active_scene();
 }
 extern int gSubSoundID, gMusicVolume, gSubVolume;
@@ -56,6 +57,11 @@ struct Slot {
     bool sustained;
     unsigned token,renewals,scene;
     int level;
+    unsigned positionTick;
+    int positionGain=-1,positionPan=64;
+    bool inScene(unsigned current) const {
+        return scene==current && level==gCurrentSublevel;
+    }
 };
 Slot slots[16]{};
 bool launch(int p,int arc,int id,const sd_u8 *data,const sd_u8 *entry,int bank,bool held) {
@@ -89,6 +95,7 @@ int playEffect(unsigned arc,unsigned id,unsigned sceneBank,bool held=false) {
     auto player=sdat_info_entry(SDAT_REC_PLAYER,group);
     const int limit=player ? player[0] : 1;
 
+    const unsigned scene=sm64ds_active_scene();
     int free=-1,local=-1,global=-1,count=0;
     auto weaker=[](int p,int q) {
         return q<0 || slots[p].priority<slots[q].priority ||
@@ -97,8 +104,14 @@ int playEffect(unsigned arc,unsigned id,unsigned sceneBank,bool held=false) {
     for(int p=2;p<16;p++) {
         if(!sd_seq_active(p)) { if(free<0) free=p; continue; }
         auto &s=slots[p];
-        if(s.archive==int(arc) && s.id==int(id) && s.bank==bank) {
-            if((held && s.sustained) || s.start==rendered) {s.last=rendered;return p;}
+        // Retire an old loop before the first request in a new scene.
+        if(s.sustained && !s.inScene(scene)) {
+            sd_seq_stop(p);
+            if(free<0) free=p;
+            continue;
+        }
+        if(s.inScene(scene) && s.archive==int(arc) && s.id==int(id) && s.bank==bank) {
+            if(s.sustained==held && (held || s.start==rendered)) {s.last=rendered;return p;}
         }
         if(s.group==group) { ++count; if(weaker(p,local)) local=p; }
         if(weaker(p,global)) global=p;
@@ -110,21 +123,53 @@ int playEffect(unsigned arc,unsigned id,unsigned sceneBank,bool held=false) {
     return p;
 }
 
+// Sound2: camera-space positions are in model units. Reject distant
+// sources before allocating a voice, so they cannot evict nearby sounds.
+bool soundPosition(unsigned arc,unsigned id,int x,int y,int z,int &gain,int &pan) {
+    int near=data_02099fa8,far=data_02099fac,minimum=0;
+    if(near<0 || far<=near){near=90;far=550;}
+    bool ambient=false;
+    if(arc==3) {
+        if(id==129){near=100;far=1200;ambient=true;}
+        else if(id>=256 && id<=259){near=1000;far=2236;ambient=true;}
+        else if(id==397){near=20;far=500;minimum=30;}
+        else if(id==75 || id==76){near=200;far=900;minimum=40;}
+        else if(id==153 || id==154)far=900;
+        else if(id==40)minimum=120;
+    } else if(arc==1 && (id==42 || id==43)){near=200;far=1100;}
+    const int dist=int(std::sqrt(double(x)*x+4.0*y*y+double(z)*z));
+    if(dist>=far)return false;
+    gain=dist<=near ? 127 : minimum+(127-minimum)*(far-dist)/(far-near);
+    pan=std::clamp(64+(ambient ? (x>>4) : x/2),0,127);
+    return gain>0;
+}
+void setSoundPosition(int p,unsigned arc,unsigned id,int gain,int pan) {
+    // Several emitters may share a single voice. Resolve their gain and
+    // stereo position together once per audio tick, independent of order.
+    auto &s=slots[p];
+    if(s.positionTick==rendered && s.positionGain>=0) {
+        if(gain<s.positionGain) return;
+        if(gain==s.positionGain) {
+            int old=std::abs(s.positionPan-64),next=std::abs(pan-64);
+            if(next>old || (next==old && pan>=s.positionPan)) return;
+        }
+    }
+    s.positionTick=rendered;
+    s.positionGain=gain;
+    s.positionPan=pan;
+    auto file=fileFor(SDAT_REC_SEQARC,arc);
+    sd_seq_set_volume_db10(p,sd_cnv_vol(file[0x20+12*id+6])+sd_cnv_vol(gain));
+    sd_seq_set_pan(p,pan);
+}
 // Preserve the original refresh-until-released contract without exposing
 // a native pointer to the 32-bit game. The low nibble names the slot.
-unsigned holdSound(unsigned handle,unsigned arc,unsigned id,unsigned bank,int x,int y,int z) {
+unsigned holdSound(unsigned handle,unsigned arc,unsigned id,unsigned bank,int x,int y,int z,int speedGain=127) {
     static unsigned serial=0;
     int p=handle&15;
     int gain=127,pan=64;
-    if(arc==3 && (id==129 || (id>=256 && id<=259))) {
-        // Sound2.cpp func_020485f0: double vertical distance for birds/water.
-        const int near=id==129 ? 100 : 1000, far=id==129 ? 1200 : 2236;
-        const int dist=int(std::sqrt(double(x)*x+4.0*y*y+double(z)*z));
-        if(dist>=far) return 0;
-        if(dist>near) gain=127*(far-dist)/(far-near);
-        pan=std::clamp(64+(x>>4),0,127);
-    }
+    if(!soundPosition(arc,id,x,y,z,gain,pan))return 0;
     if(!handle || p<2 || slots[p].token!=handle || !sd_seq_active(p) ||
+       !slots[p].inScene(sm64ds_active_scene()) ||
        slots[p].archive!=int(arc) || slots[p].id!=int(id) ||
        (arc==3 && slots[p].bank!=int(bank))) {
         p=playEffect(arc,id,bank,true);
@@ -132,11 +177,7 @@ unsigned holdSound(unsigned handle,unsigned arc,unsigned id,unsigned bank,int x,
         if(!slots[p].token) slots[p].token=((++serial&0x07ffffffu)<<4)|p;
     } else ++slots[p].renewals;
     slots[p].last=rendered;
-    if(pan!=64 || gain!=127 || (arc==3 && slots[p].group==17)) {
-        auto file=fileFor(SDAT_REC_SEQARC,arc);
-        sd_seq_set_volume_db10(p,sd_cnv_vol(file[0x20+12*id+6])+sd_cnv_vol(gain));
-        sd_seq_set_pan(p,pan);
-    }
+    setSoundPosition(p,arc,id,gain*speedGain/127,pan);
     return slots[p].token;
 }
 void song(int p,int id,int volume) {
@@ -199,7 +240,7 @@ void sm64ds_mix_frame(std::int16_t *out) {
     for(int p=2;p<16;p++)
         if((before&(1u<<p)) && slots[p].sustained) {
             auto &s=slots[p];
-            const bool changed=s.scene!=scene || s.level!=gCurrentSublevel;
+            const bool changed=!s.inScene(scene);
             if(changed || rendered-s.last>2) {
                 std::fprintf(stderr,"[loop-stop] f=%u archive=%d id=%d reason=%s age=%u\n",
                     rendered,s.archive,s.id,changed ? "scene" : "expired",rendered-s.last);

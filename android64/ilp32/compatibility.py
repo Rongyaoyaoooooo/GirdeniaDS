@@ -135,6 +135,11 @@ bool PlaySub(unsigned int a, unsigned int b, unsigned int c, int d, bool e) {"""
         "src/game/actors/d_a_star.cpp": [
             ("volatile unsigned int daStar_c::CheckBounds()", "void daStar_c::CheckBounds()"),
             ("int daStar_c::MaybeAddStarMarker()", "void daStar_c::MaybeAddStarMarker()")],
+        # Match both the row count and callback count before indexing.
+        "src/game/actors/d_a_sound_obj.cpp": [
+            ("if (param1 > 7)", "if (param1 >= 7)")],
+        "src/game/actors/d_a_set_se.cpp": [
+            ("param1 = soundID;", "if (soundID >= 11) return 0;\n    param1 = soundID;")],
         "src/game/player/d_a_ply_methods.cpp": [
             # Match delete[] with the game allocator and its ILP32 array cookie.
             ("mTrailPos = (Vector3 *)__cxa_vec_new(0x32, 0xc, 8, (void (*)(void *))func_0203d384,\n                                         (void (*)(void *))_ZN7Vector3D1Ev);",
