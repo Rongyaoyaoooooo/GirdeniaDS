@@ -73,7 +73,7 @@ void dScStage_c::CheckInput() {"""),
 
     if (mIsInShallowWater != 0)"""),
         ("void daPly_c::func_ov002_020ca940() {",
-         'extern "C" int rg_zoom_step();\nvoid daPly_c::func_ov002_020ca940() {'),
+         'extern "C" int rg_zoom_step(int);\nvoid daPly_c::func_ov002_020ca940() {'),
         ("""    if (*(u16*)(data_0209f49e + (u8)gActivePlayerSlot * 0x18) & 0x8000) {
         old = mUseFarCamera;
         h = gCamera;
@@ -83,7 +83,7 @@ void dScStage_c::CheckInput() {"""),
             mUseFarCamera = 0;
         }""", """    u16 *pressed = (u16*)(data_0209f49e + (u8)gActivePlayerSlot * 0x18);
     const bool physicalX = (*pressed & 0x8000) != 0;
-    int step = (!physicalX && !mPlayerNo) ? rg_zoom_step() : 0;
+    int step = (!physicalX && !mPlayerNo) ? rg_zoom_step(mUseFarCamera) : 0;
     if ((step < 0 && mUseFarCamera == 2) || (step > 0 && mUseFarCamera == 1))
         step = 0;
     if (physicalX || step) {
@@ -153,32 +153,85 @@ int daTree_c::Render()
     ])
     camera = patches.setdefault("src/engine/view/d_camera.cpp", [])
     camera.extend([
-        ("s32 dCamera_c::func_02009e70() {", """extern "C" int rg_camera_step(int level, int allow);
-extern "C" int rg_manual_view(int level);
+        ("s32 dCamera_c::func_02009e70() {", """extern "C" int rg_camera_step(int level, int kind);
+extern "C" int rg_turn_requested();
+extern "C" void rg_water_mode(int,int);
 extern "C" int rg_camera_yaw(int polar, int previous, int behind, int movement, int close);
 extern "C" int rg_camera_pitch(int pitch);
 s32 dCamera_c::func_02009e70() {"""),
-        ("        fp = mode->flags;\n        r4 = mode->minDist;", """        // Area triggers, boss framing, locked views and scripted states
-        // stay with the original camera. A moving wall can still redirect it.
-        // In the castle the DS selects a fixed eye even during free play.
-        // Keep that composition until the player takes control. Reuse the
-        // normal collision-tested follow mode without changing the area record.
-        if (!framing && !mFocusActor && !(mFlags & 0x400) &&
-            mMode == (CamMode *)&data_0208715c &&
-            ((gCurrentSublevel == 2 && mode == (CamMode *)&data_020873dc) ||
-             mode == (CamMode *)&data_020871ac || mode == (CamMode *)&data_020871d4) &&
-            rg_manual_view(gCurrentSublevel))
-            mode = mMode;
-        int orbit = rg_camera_step(gCurrentSublevel,
-            !framing && !mFocusActor && !(mFlags & 0x400) &&
-            (!view || view->type != 2) &&
-            mode != (CamMode *)&data_0208733c && mode != (CamMode *)&data_020873dc &&
-            mode != (CamMode *)&data_02087404 && mode != (CamMode *)&data_0208742c &&
-            mode != (CamMode *)&data_020871ac && mode != (CamMode *)&data_020871d4 &&
-            mode != &data_020874cc);
-        const int stickPitch = orbit ? rg_camera_pitch(mAngleX) : 65536;
+        ("        fp = mode->flags;\n        r4 = mode->minDist;", """        int orbit = 0;
+        int stickPitch = 65536;
+        bool turnEnabled = false;
         fp = mode->flags;
         r4 = mode->minDist;"""),
+        # Attach to the two paths that set mFlags bit 0x1000 for the touch
+        # arrows. Keep fixed, parallel, spiral and scripted paths untouched.
+        ("            Mode8DirectionsCamera(view);", """            turnEnabled = true;
+            rg_camera_step(gCurrentSublevel, 2);
+            Mode8DirectionsCamera(view);"""),
+        ("                mFlags |= 0x1000;\n                nearDist = ScaleDistByFov(mode->nearDist);",
+         """                mFlags |= 0x1000;
+                turnEnabled = true;
+                const bool guided = view && view->type == 2;
+                orbit = rg_camera_step(gCurrentSublevel, framing || guided ? 3 : 1);
+                if (orbit) rg_water_mode(gCurrentSublevel, mode == (CamMode *)&data_02086fcc ? 0 :
+                    mode == (CamMode *)&data_02086ff4 ? 1 : 2);
+                if (orbit) stickPitch = rg_camera_pitch(mAngleX);
+                // Preserve the authored eye/heading when there is no input.
+                if (guided && !rg_turn_requested() && stickPitch == 65536) orbit = 0;
+                nearDist = ScaleDistByFov(mode->nearDist);"""),
+        ("        if (turnInput != 0) {\n            if (sPrevTurnInput == 0)",
+         """        if (!turnEnabled) rg_camera_step(gCurrentSublevel, 0);
+        if (turnInput != 0) {
+            if (sPrevTurnInput == 0)"""),
+        ("                        if (turnInput != 0) {\n                            if (turnInput & 0x4000)",
+         """                        if (orbit && rg_turn_requested()) {
+                            mTurningToTarget = 0;
+                            mRecentering = 0;
+                        }
+                        if (turnInput != 0) {
+                            if (turnInput & 0x4000)"""),
+        ("void dCamera_c::Mode8DirectionsCamera(CamViewObj *view) {",
+         """extern "C" int rg_eight_buttons();
+extern "C" int rg_eight_delta();
+extern "C" int rg_camera_pitch(int);
+void dCamera_c::Mode8DirectionsCamera(CamViewObj *view) {"""),
+        ("    flag4000 = data_0209f498[gActivePlayerSlot].held & 0x4000;",
+         """    const int extra = rg_eight_buttons();
+    flag4000 = (data_0209f498[gActivePlayerSlot].held | extra) & 0x4000;"""),
+        ("    if (flag4000 != 0 || mRecentering != 0) {",
+         """    const int delta = rg_eight_delta();
+    const bool analog = delta != 65536 && !flag4000 &&
+        !(data_0209f498[gActivePlayerSlot].held & 0x300) &&
+        (delta || (!mRecentering && !(mFlags & 0x60)));
+    const int pitch = analog ? rg_camera_pitch(mAngleX) : 65536;
+    if (analog) {
+        mRecentering = 0;
+        mFlags &= ~0x60;
+        mViewObj = view;
+        mEasedAngleY += delta;
+        mBaseAngleOffset = mEasedAngleY - mBaseAngleY;
+    } else if (flag4000 != 0 || mRecentering != 0) {"""),
+        ("    Vec3_RotateYAndTranslate(&vout.x, &vin.x, mEasedAngleY, &vsrc.x);",
+         """    if (pitch != 65536) {
+        const int idx = (u16)pitch >> 4;
+        vsrc.y = -FX_MUL(tbl[0], FX_SinIdx(idx));
+        vsrc.z = FX_MUL(tbl[0], FX_CosIdx(idx));
+    }
+    // Keep the eye and focus on the same pivot. The DS eight-way path
+    // approaches the eye in world space while the focus leads the player.
+    // That changes the displayed heading even when mAngleY is constant.
+    if (analog) {
+        Vec3_RotateYAndTranslate(&pos.x, &lookAt.x, mEasedAngleY, &vsrc.x);
+        mAngleY = mEasedAngleY;
+        mInputYawLag = 0;
+        return;
+    }
+    Vec3_RotateYAndTranslate(&vout.x, &vin.x, mEasedAngleY, &vsrc.x);"""),
+        ("s32 f2 = data_0209f498[gActivePlayerSlot].pressed & 0x300;",
+         "s32 f2 = (data_0209f498[gActivePlayerSlot].pressed | (extra >> 16)) & 0x300;"),
+        ("f1 = data_0209f498[gActivePlayerSlot].held & 0x300;",
+         "f1 = (data_0209f498[gActivePlayerSlot].held | extra) & 0x300;"),
         ("if (turnInput != 0 || mRecentering != 0 || mTurningToTarget != 0 ||",
          "if (orbit || turnInput != 0 || mRecentering != 0 || mTurningToTarget != 0 ||"),
         ("                                m = mode;\n                                if (m == (CamMode *)&data_020871ac ||",

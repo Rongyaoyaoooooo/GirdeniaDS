@@ -207,7 +207,7 @@ index c01fa39..a4fa004 100644
          for (uint32_t i = 0; i < words; ++i)
              gx_write_fifo(rd32(m.data, dl.offset + i * 4u));
 diff --git a/port/ntr/gx.cpp b/port/ntr/gx.cpp
-index f014e35..4d9a55a 100644
+index f014e35..98fc0cc 100644
 --- a/port/ntr/gx.cpp
 +++ b/port/ntr/gx.cpp
 @@ -3015,14 +3015,14 @@ GxGpuOpaqueFn g_gpu_opaque = nullptr;
@@ -227,6 +227,122 @@ index f014e35..4d9a55a 100644
      // AND ONE HOST PIXEL PER DS TEXEL. Every caller of this entry hands over a
      // buffer at the DS texture's own size, so the scale is 1 unless the VRAM
      // bind below knowingly replaced the image and says otherwise AFTER this
+@@ -6089,7 +6089,11 @@ int raster_tile_rows() {
+     static int n = -1;
+     if (n < 0) {
+         const char *e = getenv("SM64DS_RASTER_TILE");
++#ifdef NTR_RGDDS
++        n = e ? atoi(e) : 8;
++#else
+         n = e ? atoi(e) : 16;
++#endif
+         if (n < 1) n = 1;
+     }
+     return n;
+@@ -7113,7 +7117,14 @@ void gx_render(Framebuffer &fb) {
+         lc->fb = &fb; lc->cw = cw; lc->ch = ch; lc->ran = false;
+         g_late.pending = false;
+     }
+-    if (!lc)
++    // On the handheld CPU each tile owns its rows for both passes. Clear
++    // the working set on the core that will immediately consume it.
++#ifdef NTR_RGDDS
++    const bool tile_clear = !lc && !g_gpu_opaque && !raster_ab();
++#else
++    constexpr bool tile_clear = false;
++#endif
++    if (!lc && !tile_clear)
+         for (int y = 0; y < ch; ++y) std::memset(g_cover[y], 0, (size_t)cw);
+
+     /* --- shadow-polygon (POLYGON_ATTR mode 3) machinery -------------------
+@@ -7382,7 +7393,7 @@ void gx_render(Framebuffer &fb) {
+        draw into the clear colour, which the transparent fill did not leave */
+     if (g_cp_pending && !g_cp_active) clear_fill_classic(fb);
+     g_cp_pending = 0;
+-    if (!gpu_full) {
++    if (!gpu_full && !tile_clear) {
+         /* Depth clear. 1e30f is not a repeating byte pattern so memset cannot
+            do it, but one row can be built scalar and the rest copied from it,
+            which is memcpy's problem rather than a scalar loop's. */
+@@ -7503,6 +7514,15 @@ void gx_render(Framebuffer &fb) {
+     /* RESSCALE1: the live columns only. No pass reads the stencil outside the clip rect, which is inside the active extent, and
+        at the 2736-wide allocation a whole-stride clear per shadow group would cost a default run five times what it draws. */
+     const int sw = active_w > 0 && active_w < SCREEN_W ? active_w : SCREEN_W;
++    if (tile_clear) {
++        for (int y = ty0; y <= ty1 && y < ch; ++y) {
++            for (int x = 0; x < cw; ++x) depth[y][x] = 1e30f;
++            std::memset(g_cover[y], 0, cw);
++            if (have_shadow) std::memset(stencil[y], 0, cw);
++            if (want_id) std::memset(attrid[y], 0, cw);
++            if (have_translucent) std::memset(tlattr[y], 0, cw);
++        }
++    }
+     auto clear_stencil = [&] {
+         for (int y = ty0; y <= ty1; ++y) std::memset(stencil[y], 0, (size_t)sw);
+     };
+@@ -7752,6 +7772,62 @@ void gx_render(Framebuffer &fb) {
+             if (!big_tri && !sp_ok)
+                 continue;
+             for (int x = xs; x <= xe; ++x) {
++#if defined(NTR_RGDDS) && defined(__aarch64__)
++                // Only combine complete, interior runs. Edge rescue, mixed depth,
++                // translucency and special materials keep the scalar path below.
++                if constexpr (FILTER == 0) {
++                    if (xe-x>=3 && poly_a==31 && !toon && !(g_fog.on && t.fog) &&
++                        !t.depth_eq && textured && !(t.tw & (t.tw-1)) && !(t.th & (t.th-1))) {
++                        using F = float32x4_t;
++                        using U = uint32x4_t;
++                        const F px = vdupq_n_f32(float(x)) + F{.5f,1.5f,2.5f,3.5f};
++                        const F n0 = vdupq_n_f32(r0) - (px-a.x)*eay;
++                        const F n1 = vdupq_n_f32(r1) - (px-b.x)*eby;
++                        const F n2 = vdupq_n_f32(r2) - (px-c.x)*ecy;
++                        const auto zero=vdupq_n_f32(0);
++                        const U inside=(vcgeq_f32(n0,zero)&vcgeq_f32(n1,zero)&vcgeq_f32(n2,zero)) |
++                            (vcleq_f32(n0,zero)&vcleq_f32(n1,zero)&vcleq_f32(n2,zero));
++                        if (vminvq_u32(inside)) {
++                            const F l0=n1/area, l1=n2/area, l2=n0/area;
++                            const F iw=l0*iwa + l1*iwb + l2*iwc;
++                            const F z=wdepth ? -iw : l0*a.z+l1*b.z+l2*c.z;
++                            const F d=vld1q_f32(drow+x);
++                            const F threshold=vbslq_f32(vcltq_f32(d,zero),d-(d*wq)*d,d);
++                            if (vminvq_u32(vcgeq_f32(z,threshold))) { x+=3; continue; }
++                            if (vminvq_u32(vcltq_f32(z,threshold)&vcgtq_f32(iw,vdupq_n_f32(1e-9f)))) {
++                                auto coord=[&](float u,float v,float w,int size,bool repeat,bool flip) {
++                                    // Keep both divisions and the original multiply order.
++                                    F uv=((l0*u*iwa+l1*v*iwb+l2*w*iwc)/iw)*tsc;
++                                    auto q=vcvtmq_s32_f32(uv);
++                                    auto limit=vdupq_n_s32(size-1);
++                                    if(!repeat) return vmaxq_s32(vdupq_n_s32(0),vminq_s32(q,limit));
++                                    if(flip) q^=vreinterpretq_s32_u32(vtstq_s32(q,vdupq_n_s32(size)));
++                                    return q&limit;
++                                };
++                                auto u=coord(a.u,b.u,c.u,t.tw,rep_s,flip_s);
++                                auto v=coord(a.v,b.v,c.v,t.th,rep_t,flip_t);
++                                auto idx=v*t.tw+u;
++                                U tex={t.tex[idx[0]],t.tex[idx[1]],t.tex[idx[2]],t.tex[idx[3]]};
++                                if (vminvq_u32(tex)>=0xff000000u) {
++                                    auto channel=[&](int k,U bits) {
++                                        F color=l0*acol[k]+l1*bcol[k]+l2*ccol[k];
++                                        F m=vcvtq_f32_u32(bits&255u)/255.0f;
++                                        return vminq_u32(vcvtq_u32_f32(color*m+0.5f),vdupq_n_u32(255));
++                                    };
++                                    U rgb=(channel(0,tex>>16)<<16)|(channel(1,tex>>8)<<8)|channel(2,tex);
++                                    vst1q_u32(frow+x,rgb|0xff000000u);
++                                    vst1q_f32(drow+x,z);
++                                    std::memset(&g_cover[y][x],1,4);
++                                    if(want_id) std::memset(irow+x,t.polyid,4);
++                                    if(have_translucent) std::memset(trow+x,0,4);
++                                    x+=3;
++                                    continue;
++                                }
++                            }
++                        }
++                    }
++                }
++#endif
+                 const float px = x + 0.5f;
+                 /* Coverage is decided on the undivided edge functions. The
+                    test asks whether all three share a sign, and dividing all
 diff --git a/port/ntr/include/ntr/bmd.h b/port/ntr/include/ntr/bmd.h
 index 85c7b2c..6617056 100644
 --- a/port/ntr/include/ntr/bmd.h
@@ -305,20 +421,24 @@ index 72bee61..d80d60b 100644
  
  // ---- THE DISPLAY CAPTURE UNIT, and the two VRAM banks it makes move ---------
 diff --git a/port/ntr/ppu_sub.cpp b/port/ntr/ppu_sub.cpp
-index ff9d0cb..be3722a 100644
+index ff9d0cb..cd64d68 100644
 --- a/port/ntr/ppu_sub.cpp
 +++ b/port/ntr/ppu_sub.cpp
-@@ -85,6 +85,9 @@
+@@ -85,6 +85,13 @@
  // character base 0.
  
  #include "ntr/ppu.h"
 +#ifdef NTR_RGDDS
 +#include "ntr/gx.h"
++#include <atomic>
++#if defined(__aarch64__)
++#include <arm_neon.h>
++#endif
 +#endif
  #include "ntr/rt.h"
  
  #include "ntr/ppu_audit.h"
-@@ -99,12 +102,23 @@
+@@ -99,12 +106,32 @@
  namespace ntr {
  namespace {
  
@@ -339,16 +459,25 @@ index ff9d0cb..be3722a 100644
 +const Framebuffer *g_native_geometry;
 +const uint8_t *g_native_coverage;
 +#ifdef NTR_RGDDS
++// Coverage tracks polygon writes, not the opacity of the rear plane.
++bool native_opaque_clear;
 +uint32_t *wide_panel;
 +inline uint32_t rgba(uint32_t p) {
 +    return (p & 0xff00ff00u) | ((p & 255u)<<16) | ((p>>16)&255u);
 +}
 +bool wide_main;
++#if defined(__aarch64__)
++// Android's ARGB bitmap has R and B reversed in memory relative to GX.
++inline void store_panel4(uint32_t *out, uint32x4_t pixels) {
++    const auto order = uint8x16_t{2,1,0,3,6,5,4,7,10,9,8,11,14,13,12,15};
++    vst1q_u32(out, vreinterpretq_u32_u8(vqtbl1q_u8(vreinterpretq_u8_u32(pixels), order)));
++}
++#endif
 +#endif
  /* see the note over oam_b in the sub OBJ raster */
  uint32_t g_oam_src_b;
  
-@@ -120,14 +134,14 @@ constexpr uint32_t kObjVramA = 0x06400000u;
+@@ -120,14 +147,14 @@ constexpr uint32_t kObjVramA = 0x06400000u;
  constexpr uint32_t kObjPlttA = 0x05000200u;
  // GXS::LoadBGExtPltt's own destination base; slots are 0x2000 apart (its
  // caller passes 0x6000 for BG3).
@@ -365,7 +494,7 @@ index ff9d0cb..be3722a 100644
  
  inline uint16_t rd16(uint32_t a) { return *reinterpret_cast<volatile uint16_t *>(a); }
  inline uint32_t rd32(uint32_t a) { return *reinterpret_cast<volatile uint32_t *>(a); }
-@@ -160,7 +174,7 @@ PPU_SUB_INLINE uint32_t bgr555(uint16_t c) {
+@@ -160,7 +187,7 @@ PPU_SUB_INLINE uint32_t bgr555(uint16_t c) {
     the map-based extended BG does; the only thing that changes is how a
     sampled (px, py) turns into a colour. */
  enum BgKind { BG_OFF, BG_TEXT, BG_AFFINE, BG_EXT_AFFINE, BG_BITMAP_256,
@@ -374,7 +503,7 @@ index ff9d0cb..be3722a 100644
  
  struct BgLayer {
      BgKind kind;
-@@ -204,10 +218,20 @@ void read_bg(BgLayer &c, int bg, uint32_t dispcnt) {
+@@ -204,10 +231,20 @@ void read_bg(BgLayer &c, int bg, uint32_t dispcnt) {
      c.prio = cnt & 3;
      c.bpp8 = (cnt >> 7) & 1;
  
@@ -395,7 +524,7 @@ index ff9d0cb..be3722a 100644
  
      const int sz = (cnt >> 14) & 3;
      /* THE BITMAP ARM. `c.bpp8` is BGxCNT bit 7, which in an extended-affine
-@@ -291,6 +315,28 @@ inline uint32_t map_entry_addr(const BgLayer &c, int tx, int ty) {
+@@ -291,6 +328,32 @@ inline uint32_t map_entry_addr(const BgLayer &c, int tx, int ty) {
  
  // One BG pixel. Returns false where the layer is transparent here.
  bool sample_bg(const BgLayer &c, int x, int y, uint32_t &out) {
@@ -404,6 +533,10 @@ index ff9d0cb..be3722a 100644
 +        const int scale=active_h/SUB_H;
 +        const int sx=((x+c.hofs+32)&511)*scale, sy=y*scale;
 +        if (!g_native_geometry || !g_native_coverage || sx>=active_w) return false;
++        if (native_opaque_clear) {
++            out=g_native_geometry->px[sy+scale/2][sx+scale/2];
++            return true;
++        }
 +        const auto *cov=g_native_coverage + sy*SCREEN_W + sx;
 +        uint32_t bits=0;
 +        for (int k=0;k<scale;++k) {
@@ -424,7 +557,7 @@ index ff9d0cb..be3722a 100644
      int px, py;
      uint16_t se;
      int tile, fx, fy;
-@@ -1065,6 +1111,15 @@ PPU_SUB_INLINE uint32_t blend_apply(const Blend &bl, unsigned mask, uint32_t top
+@@ -1065,6 +1128,15 @@ PPU_SUB_INLINE uint32_t blend_apply(const Blend &bl, unsigned mask, uint32_t top
  void scan_ref(SubFramebuffer &fb, uint32_t dispcnt, const uint8_t *skip,
                ObjPixel (*obj)[256], uint8_t (*objwin)[256])
  {
@@ -440,7 +573,7 @@ index ff9d0cb..be3722a 100644
      const unsigned disp_mode = (dispcnt >> 16) & 3;
      const bool forced_blank = (dispcnt >> 7) & 1;
  
-@@ -1078,6 +1133,9 @@ void scan_ref(SubFramebuffer &fb, uint32_t dispcnt, const uint8_t *skip,
+@@ -1078,6 +1150,9 @@ void scan_ref(SubFramebuffer &fb, uint32_t dispcnt, const uint8_t *skip,
  
      if (disp_mode == 0 || forced_blank) {
          // Display off is white on a DS panel, not black.
@@ -450,7 +583,7 @@ index ff9d0cb..be3722a 100644
          for (int y = 0; y < SUB_H; ++y)
              for (int x = 0; x < SUB_W; ++x) fb.px[y][x] = 0xFFFFFFFFu;
          return;
-@@ -1093,10 +1151,22 @@ void scan_ref(SubFramebuffer &fb, uint32_t dispcnt, const uint8_t *skip,
+@@ -1093,10 +1168,22 @@ void scan_ref(SubFramebuffer &fb, uint32_t dispcnt, const uint8_t *skip,
  
      const uint32_t backdrop = g_backdrop_ovr >= 0 ? bgr555((uint16_t)g_backdrop_ovr) : bgr555(rd16(kPlttBase));
      const Blend bld = read_blend();
@@ -476,7 +609,7 @@ index ff9d0cb..be3722a 100644
              // Resolve the TOP visible layer and the one directly BELOW it, which
              // is all the colour-effect unit needs. Priority 0 is nearest; at
              // equal priority a sprite is above a background and among
-@@ -1106,8 +1176,8 @@ void scan_ref(SubFramebuffer &fb, uint32_t dispcnt, const uint8_t *skip,
+@@ -1106,8 +1193,8 @@ void scan_ref(SubFramebuffer &fb, uint32_t dispcnt, const uint8_t *skip,
              bool semi = false;
              int found = 0;
              for (int prio = 0; prio < 4 && found < 2; ++prio) {
@@ -487,7 +620,7 @@ index ff9d0cb..be3722a 100644
                      if (!found) semi = o.semi;
                      col[found] = o.color; id[found] = 4; ++found;
                      if (found >= 2) break;
-@@ -1116,18 +1186,83 @@ void scan_ref(SubFramebuffer &fb, uint32_t dispcnt, const uint8_t *skip,
+@@ -1116,18 +1203,125 @@ void scan_ref(SubFramebuffer &fb, uint32_t dispcnt, const uint8_t *skip,
                      if (bgs[bg].kind == BG_OFF || bgs[bg].prio != prio) continue;
                      if (!(mask & (1u << bg))) continue;
                      uint32_t s;
@@ -535,6 +668,16 @@ index ff9d0cb..be3722a 100644
 +            // Resolve OAM and text once per DS dot. Preserve all geometry
 +            // samples inside it, including under translucent sprites and fades.
 +            const bool front=id[0]==0;
++#if defined(__aarch64__)
++            // Fully opaque HUD pixels need no samples from the underlying geometry.
++            const bool flat = !front && (id[1]!=0 || bld.off || !(mask&32) ||
++                (!(bld.second & 0x21) && !semi && bld.mode==1));
++            if(scale==4 && (flat || bgs[0].kind!=BG_NATIVE_3D)) {
++                auto line=vdupq_n_u32(rgba(pixel));
++                for(int j=0;j<4;++j) vst1q_u32(block+j*stride,line);
++                continue;
++            }
++#endif
 +            if (bgs[0].kind!=BG_NATIVE_3D || (!front && id[1]!=0)) {
 +                const auto packed=rgba(pixel);
 +                for(int j=0;j<scale;++j)
@@ -542,19 +685,42 @@ index ff9d0cb..be3722a 100644
 +                continue;
 +            }
 +            const int sx=((x+bgs[0].hofs+32)&511)*scale;
-+            const bool direct=front && (bld.off || !(mask&32) || !(bld.first&1))
-+                && (!br.mode || !br.factor);
++            const bool direct=front && (bld.off || !(mask&32) || !(bld.first&1)
++                || bld.mode==0 || (bld.mode==1 && !(bld.second & (1u<<id[1]))))
++                && (!br.mode || !br.factor || br.mode==3);
++#if defined(__aarch64__)
++            if (scale==4 && direct) {
++                const auto *source = &g_native_geometry->px[y*4][sx];
++                const auto *coverage = g_native_coverage+y*4*SCREEN_W+sx;
++                // Match sample_bg's center sample, including holes in the rear plane.
++                if(!native_opaque_clear && !side && !coverage[2*SCREEN_W+2])
++                    fb.px[y][x]=col[1];
++                for (int j=0;j<4;++j) {
++                    auto line=vld1q_u32(source+j*SCREEN_W);
++                    if(!native_opaque_clear) {
++                        uint32_t bits;
++                        std::memcpy(&bits,coverage+j*SCREEN_W,4);
++                        const auto mask4=vtstq_u32(vdupq_n_u32(bits),
++                            uint32x4_t{255,65280,16711680,4278190080u});
++                        line=vbslq_u32(mask4,line,vdupq_n_u32(col[1]));
++                    }
++                    store_panel4(block+j*stride,line);
++                }
++                continue;
++            }
++#endif
 +            for(int j=0;j<scale;++j) {
 +                const int sy=y*scale+j;
 +                auto *src=g_native_geometry->px[sy]+sx;
 +                auto *cov=g_native_coverage+sy*SCREEN_W+sx;
 +                for(int i=0;i<scale;++i) {
 +                    const auto base=front ? col[1] : backdrop;
-+                    const auto gx=cov[i] ? src[i] : base;
++                    const bool visible=native_opaque_clear || cov[i];
++                    const auto gx=visible ? src[i] : base;
 +                    auto result=gx;
 +                    if (!direct) {
-+                        const auto mix=front ? (cov[i] ? blend_apply(bld,mask,gx,0,false,col[1],id[1]) : base)
-+                            : blend_apply(bld,mask,col[0],id[0],semi,gx,cov[i] ? 0 : 5);
++                        const auto mix=front ? (visible ? blend_apply(bld,mask,gx,0,false,col[1],id[1]) : base)
++                            : blend_apply(bld,mask,col[0],id[0],semi,gx,visible ? 0 : 5);
 +                        result=apply_bright(mix,br);
 +                    }
 +                    block[j*stride+i]=rgba(result);
@@ -566,16 +732,25 @@ index ff9d0cb..be3722a 100644
      }
 +    };
 +#ifdef NTR_RGDDS
-+    gx_parallel_rows(SUB_H,32,[](void *ctx,int start,int end) {
-+        (*static_cast<decltype(rows)*>(ctx))(start,end);
-+    },&rows,1);
++    // Keep the busiest HUD bands from holding up all five cores.
++    std::atomic<int> nextRow{0};
++    auto distribute=[&]() {
++        for (;;) {
++            int y=nextRow.fetch_add(8,std::memory_order_relaxed);
++            if(y>=SUB_H) return;
++            rows(y,std::min(y+8,int(SUB_H)));
++        }
++    };
++    gx_parallel_rows(SUB_H,32,[](void *ctx,int,int) {
++        (*static_cast<decltype(distribute)*>(ctx))();
++    },&distribute,1);
 +#else
 +    rows(0,SUB_H);
 +#endif
  }
  
  /* ---- THE FAST SCAN-OUT -------------------------------------------------------
-@@ -2496,6 +2631,12 @@ void caphr_report()
+@@ -2496,6 +2690,12 @@ void caphr_report()
  
  }  // namespace
  
@@ -588,7 +763,7 @@ index ff9d0cb..be3722a 100644
  void ppu_scanout_sub(SubFramebuffer &fb)
  {
      // The audit's per-frame seam. This is the one scan-out the live harness
-@@ -2518,6 +2659,14 @@ void ppu_scanout_sub(SubFramebuffer &fb)
+@@ -2518,6 +2718,14 @@ void ppu_scanout_sub(SubFramebuffer &fb)
          obj_decide(dispcnt, skip);
      else
          std::memset(skip, 0, sizeof skip);
@@ -603,7 +778,7 @@ index ff9d0cb..be3722a 100644
      if (twod_old_on())
          scan_ref(fb, dispcnt, skip, g_obj, g_objwin);
      else if (!shown || twod_nocache_on())
-@@ -2537,6 +2686,27 @@ void ppu_scanout_sub(SubFramebuffer &fb)
+@@ -2537,6 +2745,30 @@ void ppu_scanout_sub(SubFramebuffer &fb)
      }
  }
  
@@ -621,6 +796,9 @@ index ff9d0cb..be3722a 100644
 +    kObjVram = kObjVramA; kObjPltt = kObjPlttA; kOamBase = kOamBaseA;
 +    kBgExtPltt = 0x06880000; kObjExtPltt = 0x06890000; g_oam_src_b = 0;
 +    g_native_geometry = geometry; g_native_coverage = coverage;
++#ifdef NTR_RGDDS
++    native_opaque_clear = ((rd32(0x04000350u) >> 16) & 31u) == 31u;
++#endif
 +    scan_ref(fb, rd32(kRegBase), skip, main_obj, main_objwin);
 +    g_native_geometry = nullptr; g_native_coverage = nullptr;
 +    kRegBase = saved[0]; kVramBase = saved[1]; kPlttBase = saved[2];

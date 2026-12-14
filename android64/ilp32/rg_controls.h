@@ -148,7 +148,23 @@ extern "C" int rg_gameplay_keys(unsigned pressed) {
     }
     return 1;
 }
-extern "C" int rg_zoom_step() { return rg::pad.zoom; }
+static unsigned viewTick;
+static int viewLevel=-1, viewKind;
+extern "C" void rg_water_mode(int level,int mode) {
+    static int previous=-1;
+    if (level==8 && rg::pad.mode==2 && previous!=mode && (mode==0 || mode==1)) {
+        // Do not carry a steep land pitch through the surface into swim mode.
+        rg::orbit.manualPitch=false;
+        rg::orbit.tilt=rg::orbit.recent=0;
+    }
+    previous=level==8 ? mode : -1;
+}
+extern "C" int rg_zoom_step(int current) {
+    // The player runs before the camera. Never carry permission across a
+    // warp or a gap in follow updates. Always let X zoom mode be exited.
+    bool live=viewKind && viewLevel==gCurrentSublevel && rg::pad.tick-viewTick<=1;
+    return (live || current==2) && rg::allowed() ? rg::pad.zoom : 0;
+}
 static unsigned analogTick=~0u;
 extern "C" void rg_used_stick() { analogTick=rg::pad.tick; }
 extern "C" int rg_hide_circle() { return analogTick==rg::pad.tick; }
@@ -157,16 +173,38 @@ extern "C" int rg_axis(int i) {
     if (i==0) return p.mode && rg::allowed();
     return i==1 ? p.left.x : i==2 ? p.left.y : p.left.length;
 }
-extern "C" int rg_manual_view(int level) {
-    const auto &p=rg::pad;
-    const auto &o=rg::orbit;
-    return p.mode==2 && rg::allowed() &&
-           (p.right.length || p.center || (o.mode==2 && o.stage==level && o.last+1==p.tick));
+extern "C" int rg_camera_step(int level,int kind) {
+    // Select by the active DS camera, since one course can mix several
+    // camera zones. Only the turnable eight-way path supplies kind 2.
+    if (kind==2 && rg::pad.mode==2) kind=4;
+    viewKind=kind;
+    viewLevel=level;
+    viewTick=rg::pad.tick;
+    return rg::orbit.begin(rg::pad,level,(kind==1 || kind==3 || kind==4) && rg::allowed());
 }
-extern "C" int rg_camera_step(int level,int allow) {
-    return rg::orbit.begin(rg::pad,level,allow && rg::allowed());
+extern "C" int rg_turn_requested() {
+    return rg::pad.center || rg::orbit.turn || rg::orbit.vel;
+}
+extern "C" int rg_eight_delta() {
+    if(viewKind!=4 || rg::orbit.last!=rg::pad.tick) return 65536;
+    return rg::pad.center ? 65536 : rg::orbit.vel;
+}
+extern "C" int rg_eight_buttons() {
+    const auto &p=rg::pad;
+    if (viewKind==4 && viewTick==p.tick && p.center && rg::allowed()) return 0x4000;
+    if (viewKind!=2 || viewTick!=p.tick || !rg::allowed() ||
+        (p.mode!=1 && p.mode!=2)) return 0;
+    if (p.center) return 0x4000;
+    const int dir=p.mode==1 ? p.side : -rg::cardinal(p.right.x,p.right.y);
+    const int button=dir<0 ? 0x200 : dir>0 ? 0x100 : 0;
+    // A discrete flick supplies both pressed and held. Continuous input
+    // uses the eight-direction camera's own repeat timer.
+    return p.mode==1 ? button | (button<<16) : button;
 }
 extern "C" int rg_camera_yaw(int polar,int previous,int behind,int movement,int close) {
+    // Keep the DS two-subject bearing at rest. Its short radius is
+    // intentional and must not trigger the close-wall recenter assist.
+    if (viewKind==3 && !rg_turn_requested() && !rg::orbit.recent) return polar;
     return rg::orbit.yaw(rg::pad,polar,previous,behind,movement,close);
 }
 // Heading and pitch use 65536 units per revolution. Start from the
@@ -178,6 +216,7 @@ extern "C" int rg_camera_pitch(int pitch) {
     int y=rg::cardinal(p.right.y,p.right.x);
     const int delta=y*640/4096;
     if (delta) {
+        if (viewKind==4 && o.manualPitch) pitch=o.tilt;
         o.tilt=std::clamp(pitch-delta,-9600,4096);
         o.manualPitch=true;
     }

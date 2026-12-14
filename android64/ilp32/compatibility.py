@@ -39,7 +39,7 @@ def write_overlay(root: Path, build: Path):
     patches = {
         "src/Message.cpp": [
             ("data_0209d6f4 = sum + 3;\n    func_0201b6f8(0);",
-             "data_0209d6f4 = sum + 6;\n    func_0201b6f8(0);")],
+             "data_0209d6f4 = sum + (*(const u8 *)sum == 0xfc ? 7 : 6);\n    func_0201b6f8(0);")],
         "src/game/actors/d_a_wanwan.cpp": [
             ("static_cast<dExtFrameCtrl_c &>(mAnmModel).Advance();\n}\n\n/* State 3 enter",
              "static_cast<dExtFrameCtrl_c &>(mAnmModel).Advance();\n    return 0;\n}\n\n/* State 3 enter"),
@@ -209,12 +209,89 @@ bool PlaySub(unsigned int a, unsigned int b, unsigned int c, int d, bool e) {"""
     if os.environ.get("RGDDS_DUAL_STICK") == "1":
         from dual_stick import add_patches
         add_patches(patches)
+        patches['include/daPropeller_Heyho_c.h'] = [('virtual ~daPropeller_Heyho_c()', 'daPropeller_Heyho_c() : mHomePos() {}\n    virtual ~daPropeller_Heyho_c()')]
+        # The old ARM compiler forwarded r2. Clang needs the explicit flag argument.
+        patches['src/game/actors/d_a_kpa.cpp'] = [(
+            'int a;  /* deliberately never assigned: it is animFlags, still in r2 (see above) */',
+            'const int a = animFlags;')]
+        patches['src/game/actors/d_a_obj_fl_ukiyuka.cpp'] = [(
+            '    InitResourcesFrom(&data_ov022_021140d4', '    return InitResourcesFrom(&data_ov022_021140d4')]
+        patches['src/game/actors/d_a_mky.cpp'] = []
+        patches['src/game/actors/d_a_kuri_king.cpp'] = [
+            (end,end+'\n    return 0;') for end in (
+                '    (c->*data_ov074_021230f8.entries[j].pmf[0])();',
+                '    ApproachAngle(&this->mAngleY, (this->mDirection * 0x4500) + this->mWalkAngle, 0xa, 0x800, 0x10);')]
+
+        patches['src/game/actors/d_a_ots.cpp'] = [
+            ('int daOts_c::UpdateRunState()\n{\n}', 'int daOts_c::UpdateRunState()\n{\n    return 0;\n}')]
+        patches['src/game/actors/d_a_donketu.cpp'] = [
+            ('    InitResourcesCommon();', '    return InitResourcesCommon();')]
+        patches['src/game/actors/d_a_obj_sm_lift.cpp'] = [(
+            'int data_ov018_02112f48[4] = {0x53504c43, 0x00020008, 0x00000fc5, 0x000000ff};\nint data_ov018_02112f58[4] = {0x01000fc5, 0x000000ff, 0xffffffff, 0xffffffff};',
+            'int data_ov018_02112f48[8] = {0x53504c43, 0x00020008, 0x00000fc5, 0x000000ff, 0x01000fc5, 0x000000ff, -1, -1};')]
+        patches['src/game/actors/d_a_gmch.cpp'] = [
+            ('extern int data_0209e650;', 'extern int data_0209e650[];'),
+            ('RandomIntInternal(&data_0209e650)', 'RandomIntInternal(data_0209e650)')]
+        patches['src/game/actors/d_a_pg_rcer.cpp'] = [(
+            'clsn->GetWallResult()->surface.CopyNormalTo(wallNormal);\n    }\n}',
+            'clsn->GetWallResult()->surface.CopyNormalTo(wallNormal);\n    }\n    return 0;\n}')]
+
+        # These virtual handlers are called for side effects. Without a
+        # return, clang leaves an unreachable terminator after the call,
+        # which can fall straight into CleanupResources on AArch64.
+        for unit, body in [
+            ('bk_kabe', 'int daObjBk_Kabe_c::OnHitByCannonBlastedChar(dActor_c &other) {\n    Kill();\n}'),
+            ('bk_botaosi', 'int daObjBk_Botaosi_c::OnAttacked2(dActor_c &other) {\n    HandleHit(&other);\n}'),
+            ('tatefuda', 'int daObjTatefuda_c::OnAttacked1(dActor_c &other)\n{\n'
+                         '    int isCode = (other.actorID == ACTOR_BOMBHEI);\n    if (isCode) {\n        Kill();\n    }\n}'),
+        ]:
+            patches.setdefault(f'src/game/actors/d_a_obj_{unit}.cpp', []).append(
+                (body, body[:-1] + '    return 0;\n}'))
+        # ROM matching leaves r0 unspecified. Clang can erase the whole
+        # callback (including writes) if an int method falls off the end.
+        for method in ('OnAttacked1', 'OnAttacked2', 'OnPushed',
+                       'OnHitByCannonBlastedChar', 'OnHitFromUnderneath'):
+            arg = 'pusher' if method == 'OnPushed' else 'attacker'
+            body = f'int dActor_c::{method}(dActor_c &{arg})\n{{\n}}'
+            patches.setdefault('src/runtime/actor/d_actor.cpp', []).append(
+                (body, body[:-1] + '    return 0;\n}'))
+        for unit, end, result in [
+            ('bk_lift', '    mJustSteppedOn = 1;\n    mMove = 1;\n}', 1),
+            ('fall_block', '    mShakeRequested = 1;\n}', 1),
+            ('pushblock', '            mHorzSpeed = 0x4000;\n    }\n}', 0),
+        ]:
+            patches.setdefault(f'src/game/actors/d_a_obj_{unit}.cpp', []).append(
+                (end, end[:-1] + f'    return {result};\n}}'))
+
+        patches["src/ui/menus/unit020bd9e4.cpp"] = [
+            ('int func_ov007_020be098(int idx) {', 'extern "C" int rg_menu_loop(int,int,int,int);\nint func_ov007_020be098(int idx) {'),
+            ('void MenuSound_Destroy(void) {', 'void MenuSound_Destroy(void) {\n    rg_menu_loop(-1,0,0,0);'),
+            ('if (data_ov007_02104bb8[i] == 0) {', 'if (data_ov007_02104bb8[i] == 0) {\n            rg_menu_loop(i,-1,0,0);'),
+            ('if (data_ov007_02104bbc[idx].player == 0) {\n        func_ov007_020be098(idx);\n    }', 'if (idx == 0x38) rg_menu_loop(3,data_ov007_02103134[idx],127,0);'),
+            ('if (data_ov007_02104bbc[0x35].player == 0) {', 'if (!rg_menu_loop(0,-2,0,0)) {'),
+            ('NNS_SndPlayerSetVolume(handle, volume);\n    NNS_SndPlayerSetTrackPitch(handle, 0xf, -(((0x1000 - t) * 0x300) >> 12));', 'rg_menu_loop(0,data_ov007_02103134[0x35],volume,-(((0x1000 - t) * 0x300) >> 12));'),
+            ('NNS_SndPlayerSetTrackModDepth(handle, 0xf, depth);\n    NNS_SndPlayerSetTrackModSpeed(handle, 0xf, speed);', 'rg_menu_loop(1,data_ov007_02103134[0x36],depth,speed);'),
+            ('NNS_SndPlayerSetTempoRatio(handle, shift + 0x100);\n    NNS_SndPlayerSetTrackPitch(handle, 0xf, shift);', 'rg_menu_loop(2,data_ov007_02103134[0x37],127,shift);'),
+            ('void func_ov007_020bde70(int idx, int arg) {', 'void func_ov007_020bde70(int idx, int arg) {\n    if (idx>=0x35 && idx<=0x38) rg_menu_loop(idx-0x35,-1,0,0);'),
+            ('extern "C" void func_ov007_020bd9e4(int arg) {', 'extern "C" void func_ov007_020bd9e4(int arg) {\n    rg_menu_loop(-1,0,0,0);'),
+        ]
     prepared = []
     for relative, replacements in patches.items():
         original = root / "decomp" / relative
         text = original.read_text(encoding="utf-8")
         if relative == "src/game/player/d_a_ply_methods.cpp":
             text = player_views(text)
+        if relative.endswith('/d_a_mky.cpp'):
+            # Keep every local animation handle declaration consistent with its definition.
+            anim=r'(gMonkey\w+AnimationFile|data_ov030_02115cf0)'
+            text=re.sub(r'extern (?:int |void \*|struct [SG] )'+anim+r'(?:\[\])?;',r'extern MkyAnimFilePtr \1;',text)
+            text=re.sub(anim+r'(?:\.w\[1\]|\.b\b|\[1\])',r'\1.filePtr',text)
+            text=text.replace('IsPlayingAnim(this, ', 'IsPlayingAnim(this, (int *)&')
+            text=text.replace('extern "C" daMky_c::StateFunctions','daMky_c::StateFunctions')
+            text=text.replace('extern char data_ov030_02115ddc[];', 'extern Vector3 monkeyOffsets[4];')
+            text=text.replace('*(Vector3 *)(data_ov030_02115ddc + idx * 0xc)', 'monkeyOffsets[idx]')
+            text=re.sub(r'MkyOff data_ov030_02115ddc[\s\S]*?02115e00\([^\n]+',
+                'Vector3 monkeyOffsets[4]={{0x1c000,-0x42000,0x18000},{0x1c000,-0x28000,0x28000},{0x2b000,-0x42000,0x18000},{0x30000,-0x1e000,0x1e000}};',text)
         for before, after in replacements:
             if text.count(before) != 1:
                 raise RuntimeError(f"Review changed compatibility anchor in {relative}")

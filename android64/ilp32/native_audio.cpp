@@ -84,6 +84,33 @@ extern "C" std::uint32_t sm64ds_audio_hold(unsigned handle,unsigned archive,unsi
     return 0;
 }
 #ifdef SM64DS_COURT
+// Menu requests are refreshed every frame. Keep native tokens out of
+// the SDK handle array, whose entries are 32-bit pointers to SDK players.
+extern "C" int rg_menu_loop(int index,int id,int value,int pitch) {
+    static unsigned tokens[4]={};
+    if(!ready || index>=4) return 0;
+    if(index<0) {
+        for(int i=0;i<4;i++) rg_menu_loop(i,-1,0,0);
+        return 0;
+    }
+    auto &token=tokens[index];
+    int p=token&15;
+    bool live=p>=2 && slots[p].token==token && sd_seq_active(p);
+    if(id==-2) return live;
+    if(id<0) {
+        if(live) sd_seq_stop(p);
+        token=0;
+        return 0;
+    }
+    token=holdSound(token,2,id,bank,0,0,0,index==1 ? 127 : std::clamp(value,0,127));
+    if(!token) return 0;
+    p=token&15;
+    if(index==1) {
+        sd_seq_set_track_mod(p,15,0x1a,value);
+        sd_seq_set_track_mod(p,15,0x19,pitch);
+    } else if(index!=3) sd_seq_set_track_pitch(p,15,pitch);
+    return 1;
+}
 // The ILP32 wrappers receive a game-side Vector3 pointer, not a native
 // pointer-sized parameter. Copy the coordinates before returning to gameplay.
 static unsigned holdMovement(unsigned handle,unsigned arc,unsigned id,unsigned position,int speedGain=127) {

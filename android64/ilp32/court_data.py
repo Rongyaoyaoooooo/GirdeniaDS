@@ -5,7 +5,7 @@ import re
 import struct
 from compile import ROOT, BUILD
 
-MODULES = [2, 9, 62, 69, 85, 89, 94, 100, 98, 102, 10, 63, 80, 3, 14, 78, 84, 91, 95, 15, 79, 37, 58]
+MODULES = [2, 9, 62, 69, 85, 89, 94, 100, 98, 102, 10, 11, 63, 80, 3, 14, 78, 84, 91, 95, 15, 79, 37, 58, 18, 19, 72, 81, 38, 42, 12, 13, 20, 71, 28, 31, 39, 16, 17, 64, 52, 53, 54, 55, 56, 57, 67, 74, 77, 73, 21, 22, 23, 24, 25, 26, 27, 29, 30, 32, 33, 34, 35, 36, 40, 41, 43, 44, 45, 46, 47, 48, 60, 65, 66, 70, 90, 92, 96]
 
 
 def check(condition, reason):
@@ -57,6 +57,14 @@ def generate(rom, rows, roots=()):
         return by_path[regional[number]] if 0<number<0x8000 else number
     def translate(payload):
         return b''.join(struct.pack('<H',handle(v)) for v, in struct.iter_unpack('<H',payload))
+    # Tree model IDs are from ASMC, while LoadAndSetFile takes engine handles.
+    # The fifth entry is a tagged resource and must keep its high bit.
+    tree_ids=read(2,0x210abb8+0xb0e0,10)
+    tree_names=('bomb','toge','yuki','yashi')
+    for (number,),name in zip(struct.iter_unpack('<H',tree_ids),tree_names):
+        check(regional[number]==f'data/normal_obj/tree/{name}_tree.bmd','tree asset '+name)
+    check(tree_ids[8:]==b'\x10\x9c','tree special handle')
+    emit('data_ov002_0210abb8',bytes_as_asm(translate(tree_ids)))
     emit('data_02075620',bytes_as_asm(translate(read(0,0x2073870,24))))
     for a in (0x20755e0,0x20755f0):
         emit(f'court_{a:08x}',bytes_as_asm(translate(read(0,a-0x1db0,16))))
@@ -182,18 +190,81 @@ def generate(rom, rows, roots=()):
             body.append(f".word 0x{int.from_bytes(payload,'little'):08x}")
     emit('sm64ds_field_data',body)
     battlefield=ptr(0,0x209d7e8,f'sm64ds_field_data+{0x2113434-field}',0x211e474)
+    stage_spans={}
     stages={1:header,2:first,6:battlefield}
     # (overlay, first data word, level header, end before RTTI, animation constants).
     for i,base_at,head,stop,ro in (
+        (11,0x2111340,0x21113ac,0x2111760,0x21111a0),
         (15,0x2113440,0x2113518,0x2114318,0x2112e0c),
+        (12,0x2111b80,0x2111c54,0x2112300,0x2111768),
+        (13,0x2111780,0x2111844,0x21120e0,None),
+        (20,0x2113780,0x21138fc,0x211482c,0x21134e4),
+        (28,0x2111340,0x21113d0,0x21116a0,0x21111a0),
+        (31,0x2111500,0x211155c,0x21118e8,None),
+        (39,0x2111400,0x2111438,0x2111818,None),
+        (16,0x2113ae0,0x2113b90,0x2114878,0x211354c),
+        (17,0x2111a00,0x2111a78,0x2111bb4,0x21114b8),
+        (18,0x2112e80,0x2112f2c,0x2113888,0x2112a74),
+        (19,0x2112b80,0x2112c68,0x2113270,None),
+        (38,0x21111c0,0x2111218,0x2111500,None),
+        (42,0x21111c0,0x2111218,0x21115e0,None),
         (37,0x21111c0,0x21111ec,0x2111780,None),
+        (52,0x2111c60,0x2111cc8,0x21124d4,0x2111868),
+        (53,0x2112380,0x21124f8,0x2112560,0x21111a0),
+        (54,0x21111c0,0x21112b0,0x2111d60,None),
+        (55,0x2111920,0x2111994,0x2111a94,None),
+        (56,0x2112bc0,0x2112c4c,0x2113314,0x21115cc),
+        (57,0x21114a0,0x2111520,0x2111720,0x21111a0),
+        (21,0x2113760,0x21138c4,0x2114740,0x2112f10),
+        (22,0x2113140,0x2113228,0x2113cc8,0x2112950),
+        (23,0x2111b20,0x2111b88,0x2111fa0,0x2111760),
+        (24,0x2112880,0x21129b4,0x21137c0,0x21118ac),
+        (25,0x2112b40,0x2112bec,0x2113730,0x2112654),
+        (26,0x2112dc0,0x2112f58,0x2113a90,0x2112490),
+        (27,0x2112fe0,0x21130cc,0x21137c4,0x2112b14),
+        (29,0x2112ea0,0x2112fd0,0x2113bdc,0x211299c),
+        (30,0x2114de0,0x2114ea8,0x2115934,0x2114690),
+        (32,0x2112ec0,0x2112f7c,0x211377c,0x21128f0),
+        (33,0x2111ae0,0x2111be0,0x211233c,0x21116c8),
+        (34,0x2114080,0x21140f8,0x2114358,None),
+        (35,0x2112040,0x21120bc,0x2112a84,0x2111bd0),
+        (36,0x2112a00,0x2112a6c,0x2113a54,None),
+        (40,0x21111c0,0x2111228,0x2111720,None),
+        (41,0x2111880,0x211192c,0x2111d40,0x21111a0),
+        (43,0x2111b00,0x2111b44,0x2112270,None),
+        (44,0x2111360,0x21113b0,0x21115bc,None),
+        (45,0x2112460,0x21124d4,0x2112cb0,0x2111e60),
+        (46,0x2111500,0x2111560,0x21116e0,0x21111a0),
+        (47,0x21119e0,0x2111a58,0x211224c,None),
+        (48,0x21115a0,0x2111624,0x2111900,0x21111a0),
         (58,0x2111700,0x2111768,0x2111a30,None)):
         label=f'sm64ds_level_{i-8}'
         body=[]
         if ro:
             # The water animation references the material name back in .data.
             animation=[]
-            for at in range(ro,ro+0x190,4):
+            # Embedded BTA blocks have variable-length key arrays. Match
+            # the five sampler ranges from func_020469e8, including constants.
+            anim_end=ro
+            for header_at in range(base_at,stop-23,4):
+                frames,sc,rt,tr,count,records=struct.unpack('<6I',read(i,header_at+0xb040,24))
+                sc,rt,tr,records=(v-0xb040 for v in (sc,rt,tr,records))
+                if not (0<frames<4096 and 0<count<100 and
+                        all(ro<=v<base_at for v in (sc,rt,tr,records)) and
+                        base_at<=word(i,records+4+0xb040)-0xb040<stop):
+                    continue
+                check(records+28*count<=base_at,f'ov{i} BTA materials')
+                anim_end=max(anim_end,records+28*count)
+                for k in range(count):
+                    at=records+28*k
+                    check(base_at<=word(i,at+4+0xb040)-0xb040<stop,f'ov{i} BTA name')
+                    ranges=struct.iter_unpack('<HH',read(i,at+8+0xb040,20))
+                    for (keys,first),start,width in zip(ranges,(sc,sc,rt,tr,tr),(4,4,2,4,4)):
+                        check(keys in (1,frames),f'ov{i} BTA key count')
+                        anim_end=max(anim_end,start+width*(first+keys))
+            anim_end=(anim_end+3)&~3
+            check(ro<anim_end<=base_at,f'ov{i} BTA span')
+            for at in range(ro,anim_end,4):
                 if at in refs[i]:
                     t,mod=refs[i][at]
                     check(mod==f'overlay({i})' and base_at<=t<stop,'animation material')
@@ -204,8 +275,8 @@ def generate(rom, rows, roots=()):
         for q in range(base_at,stop,4):
             if q in refs[i]:
                 t,mod=refs[i][q]
-                check(mod==f'overlay({i})',f'foreign level pointer {q:x}')
-                if ro and ro<=t<ro+0x190:
+                check(i in map(int,re.findall(r'\d+',mod)),f'foreign level pointer {i} {q:x}')
+                if ro and ro<=t<anim_end:
                     sym=f'{label}_anim+{t-ro}'
                 else:
                     check(base_at<=t<stop,f'level pointer {q:x}')
@@ -213,11 +284,35 @@ def generate(rom, rows, roots=()):
                 body.append(ptr(i,q+0xb040,sym,t+0xb040))
             else:
                 payload=read(i,q+0xb040,4)
-                if q in (base_at,head+8,head+12):payload=translate(payload)
+                maps={
+                    21:(0x2113764,2), 22:(0x2113140,1), 23:(0x2111b20,2), 24:(0x2112880,1),
+                    25:(0x2112b6c,4), 26:(0x2112dc0,1), 27:(0x2112fe0,1), 29:(0x2112ea4,2),
+                    30:(0x2114de0,1), 32:(0x2112ec4,1), 33:(0x2111ae0,1), 34:(0x2114080,2),
+                    35:(0x2112044,1), 36:(0x2112a00,1), 40:(0x21111c4,1), 41:(0x2111884,1),
+                    43:(0x2111b04,2), 44:(0x2111360,1), 45:(0x2112478,4), 46:(0x2111500,1),
+                    47:(0x21119f0,6), 48:(0x21115a0,1), 12:(0x2111bdc,5), 13:(0x21117ec,6),
+                    20:(0x21137e4,5), 54:(0x21111f0,5),
+                }
+                m,count=maps.get(i,(base_at+(4 if i in (38,42) else 0),1))
+                if q in (head+8,head+12):
+                    payload=translate(payload)
+                elif m<=q<m+2*count:
+                    n=min(4,m+2*count-q)
+                    payload=translate(payload[:n])+payload[n:]
                 body+=bytes_as_asm(payload)
+        if i in (21,22,23,24,25,26,27,29,30,32,33,34,35,36,40,41,43,44,45,46,47,48):
+            stage_spans[i]=[(base_at,stop,label)]
+        # Actors can bind a BTA directly instead of through the level header.
+        # Never emit an isolated prefix ending at the next symbol in a key array.
+        if ro:stage_spans.setdefault(i,[]).append((ro,anim_end,label+'_anim'))
         emit(label,body)
         stages[i-8]=ptr(0,0x209d7d0+4*(i-8),f'{label}+{head-base_at}',head+0xb040)
     emit('data_02092208',[stages.get(k,'.word 0') for k in range(52)])
+    # Wet-Dry World uses three fixed entry heights.
+    check(struct.unpack('<3i',read(0,0x20734c8,12))==(184320,4096000,11264000),'WDW water')
+    raw(0,0x2075244,0x20734c8,12)
+    for addr,count in [(0x2132074,12),(0x2132080,12),(0x213208c,64)]:
+        raw(92,addr,addr+0xb040,count)
     raw(8,0x2111b6c,0x211cbac,4)
     for offset in (0,12,24):
         raw(3,0x20b132c+offset,0x20bc40c+offset,12)
@@ -235,10 +330,10 @@ def generate(rom, rows, roots=()):
         for i in MODULES:
             if i==3: continue
             o=ovs[i]
-            if not o.ramAddress<=address<o.ramAddress+o.ramSize: continue
+            if not o.ramAddress<=address<=o.ramAddress+o.ramSize-8: continue
             if word(i,address+4)&65535!=index: continue
             eu=refs[0].get(0x2090864+index*4,(None,''))[0]
-            if eu is None and i in (15,80):
+            if eu is None and i not in (2,3):
                 eu=address-0xb040
             symbol=sy[i].get(eu,'')
             if not symbol.startswith('g_profile_') or eu not in refs[i]:
@@ -282,6 +377,12 @@ def generate(rom, rows, roots=()):
                 if re.search(r'[CD]1E',n) and t in sources and n not in sources:
                     check(aliases.setdefault(n,t)==t,n)
     aliases['_Z14Vec3_VertAnglePK7Vector3S1_']='Vec3_VertAngle'
+    # Both are inherited daOts_c slots in the original vtable.
+    for name in ('16CleanupResourcesEv','6RenderEv'):
+        aliases['_ZN11daDonketu_c'+name]='_ZN7daOts_c'+name
+    for a,delta in ((0x2075b04,-0x1db0),(0x2092768,0xb5c8)):
+        check(struct.unpack('<4i',read(0,a+delta,16))==(0,0,0,4096),'identity quaternion')
+        raw(0,a,a+delta,16)
     for n,t in aliases.items():
         linker+=f' PROVIDE_HIDDEN({n} = {t});\n'
     for a in [0x208e37c,0x208e380]:
@@ -310,6 +411,13 @@ def generate(rom, rows, roots=()):
     for filename in ['stage-data.S','overlay1-data.S','imported-data.S','title-data.S']:
         external.update(re.findall(r'^\.global (\S+)',(BUILD/filename).read_text(),re.M))
     pending=set(roots)|{'gLinelift2ClpsBlocks','gLinelift2ModelFiles','gLinelift2CollisionFiles'}
+    # The Goomboss animation headers belong to its arena, which shares
+    # addresses with the castle floor. Use the relocated stage records.
+    for addr in (0x21123f4,0x21124ac):
+        name=f'data_ov010_{addr:08x}'
+        linker+=f' PROVIDE_HIDDEN({name} = sm64ds_level_45 + {addr-0x2112380});\n'
+        labels.add(name)
+
     # The lift code names individual fields of the same array. Independent
     # sections can be separated by the linker or by intervening CLPS data.
     for field_addr,table_addr in ((0x2134c34,0x2134c30),(0x2134c38,0x2134c30),(0x2134d1c,0x2134cdc)):
@@ -317,6 +425,16 @@ def generate(rom, rows, roots=()):
         linker+=f' PROVIDE_HIDDEN({sub} = {table} + {field_addr-table_addr});\n'
         labels.add(sub)
         pending.add(table)
+    for offset in (4,8):
+        name=sy[73][0x21231bc+offset]
+        linker+=f' PROVIDE_HIDDEN({name} = data_ov073_021231bc + {offset});\n'
+        labels.add(name)
+    for offset in (4,8):
+        name=sy[74][0x2122f34+offset]
+        linker+=f' PROVIDE_HIDDEN({name} = data_ov074_02122f34 + {offset});\n'
+        labels.add(name)
+    pending.add('data_ov074_02122f34')
+
     # Retire ambiguous references recorded by the old first-overlay resolver.
     pending.difference_update({'data_ov009_02113aa0','data_ov010_02112aa8'})
     # Lift CLPS pointers refer to different stage images sharing an address.
@@ -326,6 +444,7 @@ def generate(rom, rows, roots=()):
     clps.update({0x2128060:15,0x212806c:15})
     clps.update({0x213502c+12*k:mod for k,mod in enumerate((43,47,47,36,45,45,15))})
     clps.update({0x214e190+12*k:mod for k,mod in enumerate((16,16,15,2,9,9))})
+    clps.update({0x21231c4+12*k:57 for k in range(3)})
     names={name:(i,a) for i in MODULES for a,name in sy[i].items()}
     destinations={}
     while pending:
@@ -333,6 +452,13 @@ def generate(rom, rows, roots=()):
         pending.remove(n)
         if n in sources or n in labels or n in external or n not in names:continue
         i,a=names[n]
+        # Reference the complete stage-local animation, material or CLPS array.
+        span=next(((start,label) for start,end,label in stage_spans.get(i,[]) if start<=a<end),None)
+        if span and n.startswith('data_ov'):
+            start,label=span
+            linker+=f' PROVIDE_HIDDEN({n} = {label} + {a-start});\n'
+            labels.add(n)
+            continue
         if i==9 and (base<=a<0x2112458 or 0x2112b60<=a<0x21138fc):
             linker+=f' PROVIDE_HIDDEN({n} = sm64ds_court_data + {a-base});\n'
             labels.add(n)
@@ -351,6 +477,29 @@ def generate(rom, rows, roots=()):
         if i==84 and a==0x2130208:size=4*4
         if i==102 and a==0x214e188:size=6*12  # SimpleBgAssets
         if i==91 and a==0x2135024:size=7*12  # SimpleLiftAssets
+        # Interior labels can split CLPS headers from their surface records.
+        if i in (25,26,35,36,45) and read(i,at,4)==b'CLPS':
+            skip,count=struct.unpack('<HH',read(i,at+4,4))
+            check(skip==8 and count<=256,n)
+            size=max(size,skip+8*count)
+        spans={
+            (22,0x2113cc8):12,(22,0x2113da4):12,(25,0x2113814):24,
+            (27,0x2112ca4):12,(27,0x21138f4):0x34,(27,0x2113a1c):9*12,
+            (34,0x2113828):16,(34,0x211389c):20,(34,0x21138b0):20,
+            (43,0x2112418):12,(43,0x2112344):12,(47,0x2112508):5*12,
+            (60,0x2119564):10*12,(65,0x211c0d0):4*16,(65,0x211cfd0):24,
+            (65,0x211d35c):24,(60,0x2119294):72,(60,0x2119296):70,
+            (65,0x211d194):24,(65,0x211d198):20,(65,0x211d19c):16,
+        }
+        size=spans.get((i,a),size)
+        if i==60 and a==0x211a980:size=10*4
+        if i==30 and a==0x2115bc8:size=0x30
+        if (i,a) in ((16,0x2114908),(64,0x211b834),(64,0x211b93c),(64,0x211c198)):
+            check(sy[i][refs[i][f-4][0]].startswith('_ZTI'),n)
+            size-=4
+        if i==73 and a==0x21231bc:size=3*12
+        if i==74 and a==0x2122f34:size=13*12
+        if i==18 and a==0x2112c04:size=2*4  # penguin mother BTP handles
         if i==79 and a==0x2128058:size=2*12  # fortress walls
         if i==98 and a==0x213c380:size=2*12  # ArrowSignAssets
         if i==2 and a==0x21098e8:size=2*12  # box and star switches
@@ -375,6 +524,14 @@ def generate(rom, rows, roots=()):
         for q,(t,module) in sorted(refs[i].items()):
             if not a<=q<a+size:continue
             check(q+4<=a+size and (q-a)%4==0,n)
+            if i==74 and 0x2112380<=t<0x2112560:
+                check('53' in re.findall(r'\d+',module) and word(i,at+q-a)==t+0xb040,n)
+                body+=bytes_as_asm(read(i,at+cursor,q-a-cursor))
+                body.append(f'.word sm64ds_level_45+{t-0x2112380}')
+                cursor=q-a+4
+                continue
+            # All ten falling platforms use the third arena collision table.
+            if i==60 and 0x211a980<=q<0x211a9a8:clps[q]=48
             if q in clps:
                 addr=word(i,at+q-a)
                 owner=clps[q]
@@ -389,6 +546,8 @@ def generate(rom, rows, roots=()):
             j=int(re.search(r'\d+',module)[0]) if module!='main' else 0
             if module.startswith("overlays(") and i in map(int,re.findall(r'\d+',module)):
                 j=i
+            if i==65 and 0x2111100<=t<0x2112c60 and '35' in re.findall(r'\d+',module):
+                j=35
             sym=sy[j][t]
             v=word(i,at+q-a)
             if j==2 and 0x210b600<=t<0x210be30 and 0x210b980<=a<0x210be30:

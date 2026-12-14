@@ -2,6 +2,17 @@
 import re
 
 TABLES = {
+    'data_ov002_0210abb8':5*2, 'data_ov002_02110a48':5*4,
+    # Level-specific resource arrays, including labels split by the original disassembly.
+    'data_ov022_02113cc8':12, 'data_ov022_02113da4':12, 'data_ov025_02113814':24,
+    'data_ov027_02112ca4':12, 'data_ov027_021138f4':0x34, 'data_ov027_02113a1c':9*12,
+    'data_ov034_0211389c':20, 'data_ov034_021138b0':20, 'data_ov043_02112418':12,
+    'data_ov047_02112508':5*12, 'data_ov060_02119564':10*12, 'data_ov060_0211a980':10*4,
+    'data_ov060_02119294':72, 'data_ov060_02119296':70, 'data_ov065_0211c0d0':64,
+    'data_ov065_0211cfd0':24, 'data_ov065_0211d194':24, 'data_ov065_0211d35c':24,
+    'data_ov073_021231bc':36, 'data_ov074_02122f34':156, 'data_ov074_02122e5c':28,
+    'data_ov018_02112c04':8, 'data_ov018_02112c0c':8,
+    'data_ov019_0211277c':12, 'data_ov019_02112788':28,
     'data_ov002_020ff01c':4*2,  # attacker-specific knockback
     'data_ov002_020ff040':16, 'data_ov002_020ff050':16,
     'data_ov002_020ff078':6*4,  # coin friction by floor class
@@ -27,6 +38,11 @@ def check_tables(text, assembly):
         r'^[ \t]*\w+\s+\w+\s+([0-9a-f]+)\s+\d+[ \t]+.*?court-data\.o:\(\.\w+\.court_(\w+)\)',text,re.M)}
     errors=[f'{n}: need {length}, linked {sizes.get(n)}'
             for n,length in TABLES.items() if sizes.get(n,0)<length]
+    # An empty callback aliases the next function in the linked worker.
+    for name in re.findall(
+            r'^[ \t]*\w+[ \t]+\w+[ \t]+0[ \t]+\d+[ \t]+.*?[/\\](d_a[^/\\ ]+\.o:\(\.text\.[^)]+\))',
+            text, re.M):
+        errors.append(f'Empty actor function: {name}')
     # Read CLPS headers in the generated source, then independently
     # verify the final linker allocated every declared 8-byte surface.
     headers=re.findall(r'^\.section \.\w+\.court_(\w+),[^\n]+\n(?:(?!\.section).)*?^\w+:\n\.byte (67,76,80,83,.*?$)',assembly,re.M|re.S)

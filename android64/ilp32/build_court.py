@@ -27,6 +27,12 @@ def main():
         f"constexpr unsigned tableOffset={arm7+0xdacc}u, tableCrc={zlib.crc32(tables)}u;\n")
     rows=json.loads((BUILD/'engine-source-inventory.json').read_text())['results']
     units=json.loads((BUILD/'court-units.json').read_text())['results']
+    expansion=BUILD/'course-units.json'
+    subprocess.run([sys.executable,'android64/ilp32/compile.py',
+        *['decomp/src/game/actors/d_a_'+n+'.cpp' for n in ('obj_sm_lift','gmch','pg_rcer','donketu','ots','kuri_king','kpa','obj_fl_ukiyuka','mky','propeller_heyho')],
+        '--mmio','native','--initializers','modules','--report',expansion],
+        env=dict(os.environ,RGDDS_DUAL_STICK='1'),cwd=ROOT,check=True)
+    units+=json.loads(expansion.read_text())['results']
     check(all(r['compiled'] for r in units),'Compile courtyard sources first')
     additions={r['source']:r for r in units if Path(r['source']).parts[0]=='decomp'}
     superseded=[Path(r['object']).as_posix() for r in rows if r['compiled'] and r['source'] in additions]
@@ -68,6 +74,10 @@ def main():
     # All the player and camera views must address the stage's live records.
     for offset in (4,6,8,10,12,14,16,17,19,20,22):
         rsp+=f'\n"--defsym=data_{0x0209f498+offset:08x}=data_0209f498+{offset}"\n'
+    # Both moving mesh variants read these interior addresses after a
+    # local-space raycast. The fallback BSS symbols point at unrelated zeros.
+    for offset in (0x10, 0x54):  # dBgPi base, lineEnd
+        rsp+=f'\n"--defsym=data_{0x020a0d0c+offset:08x}=data_020a0d0c+{offset}"\n'
     for path in superseded:
         rsp=rsp.replace('"'+path+'"','')
     subprocess.run([tools/'clang++.exe','--target=aarch64-linux-android30','-std=c++17','-O2',
@@ -107,7 +117,14 @@ def main():
                     'decomp/src/game/stages/d_s_stage_methods.cpp','decomp/src/engine/view/d_camera.cpp',
                     'decomp/src/ui/hud/d_map.cpp','decomp/src/game/player/d_a_ply_methods.cpp',
                     'decomp/src/Message.cpp','decomp/src/runtime/actor/d_actor.cpp',
+                    'android64/ilp32/game_frame_native.cpp','decomp/src/ui/menus/unit020bd9e4.cpp',
                     'decomp/src/game/actors/d_a_tree.cpp',
+                    'decomp/src/game/actors/d_a_obj_bk_lift.cpp',
+                    'decomp/src/game/actors/d_a_obj_bk_kabe.cpp',
+                    'decomp/src/game/actors/d_a_obj_bk_botaosi.cpp',
+                    'decomp/src/game/actors/d_a_obj_tatefuda.cpp',
+                    'decomp/src/game/actors/d_a_obj_fall_block.cpp',
+                    'decomp/src/game/actors/d_a_obj_pushblock.cpp',
                     'decomp/src/game/actors/d_a_set_se.cpp','decomp/src/game/actors/d_a_sound_obj.cpp',
                     '--mmio','native','--initializers','modules','--report',control_report],
                    env=dict(os.environ,RGDDS_DUAL_STICK='1'),cwd=ROOT,check=True)

@@ -34,7 +34,7 @@ extern fBase_c *gCurrentScene;
 extern u8 data_02092660;
 extern u16 gNextSceneId;
 extern s8 gNextSublevel;
-extern int data_020758c8[];
+extern int data_020758c8[], data_02092208[];
 u32 sm64ds_overlay_supported(u32);
 u32 sm64ds_stage_preview(u32, u32, u32);
 }
@@ -45,19 +45,19 @@ static void recordStageModule(int id) {
     ++moduleCount;
 }
 static void previewStageTransition() {
-    if (data_02092660 || gNextSceneId != 3 ||
-        (gNextSublevel == 1 && sm64ds_overlay_supported(2)) ||
-        (gNextSublevel == 2 && sm64ds_overlay_supported(10)) ||
-        (gNextSublevel == 6 && sm64ds_overlay_supported(14)) ||
-        (gNextSublevel == 7 && sm64ds_overlay_supported(15)) ||
-        (gNextSublevel == 29 && sm64ds_overlay_supported(37)) ||
-        (gNextSublevel == 50 && sm64ds_overlay_supported(58))) return;
+    if (data_02092660 || gNextSceneId != 3) return;
     const int level = gNextSublevel;
     if (level < 0 || level >= 52) return;
     moduleCount = 0;
     recordStageModule(2);
     recordStageModule(data_020758c8[level]);
     LoadOrUnloadObjectOverlays(recordStageModule, level);
+    // Match the linked stage table and all required actor banks, including
+    // subareas. A level number alone does not establish loader support.
+    bool ready=data_02092208[level]!=0 && moduleCount<=12;
+    for (unsigned i=0; ready && i<moduleCount; ++i)
+        ready=sm64ds_overlay_supported(stageModules[i])!=0;
+    if (ready) return;
     // The outgoing scene has completed cleanup. Re-enter the original title
     // through the scene manager only in preview mode. Strict diagnostics
     // continue into the production loader and report the first missing module.

@@ -11,6 +11,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <sched.h>
 extern "C" void sm64ds_title_snapshot(std::uint32_t);
 #ifdef SM64DS_COURT
 namespace ntr { void rgdds_panel(uint32_t *, bool); }
@@ -54,7 +55,7 @@ static void setupTestEntrance() {
         auto at=sm64ds_field_data+(0x211e508-0x211e3c0)/2;
         if(at[1]!=-6225) return;
         at[1]=1501; at[2]=4600; at[3]=-4600; at[5]=0x8000;
-    } else if(target==7 || target==29 || target==50) gNextSublevel=target;
+    } else if(target==3 || target==7 || target==29 || target==50) gNextSublevel=target;
     else return;
     std::fprintf(stderr,"[test-entrance] stage=%d\n",target);
 }
@@ -168,7 +169,35 @@ extern "C" std::uint32_t sm64ds_native_read_input(std::uint32_t address) {
     }
     return 1;
 }
+#ifdef NTR_RGDDS
+// Restrict only the native worker and its subsequently created raster pool.
+// Keep the system mask if this isn't the DDS 3+4+1 layout or sysfs is hidden.
+static void preferPerformanceCores() {
+    cpu_set_t allowed,fast;
+    if (sched_getaffinity(0,sizeof allowed,&allowed) || CPU_COUNT(&allowed)!=8) return;
+    CPU_ZERO(&fast);
+    for (int i=0;i<8;++i) {
+        if (!CPU_ISSET(i,&allowed)) return;
+        char path[96];
+        std::snprintf(path,sizeof path,"/sys/devices/system/cpu/cpu%d/cpu_capacity",i);
+        auto *file=std::fopen(path,"r");
+        if (!file) return;
+        int capacity=0;
+        int readCount=std::fscanf(file,"%d",&capacity);
+        std::fclose(file);
+        if (readCount!=1 || capacity<=0) return;
+        if (capacity>=768) CPU_SET(i,&fast);
+    }
+    if (CPU_COUNT(&fast)==5 && !sched_setaffinity(0,sizeof fast,&fast))
+        std::fprintf(stderr,"[render] using five performance cores\n");
+}
+#endif
+
 extern "C" void sm64ds_native_frame_begin(std::uint32_t frame) {
+#ifdef NTR_RGDDS
+    static const bool configured=(preferPerformanceCores(),true);
+    (void)configured;
+#endif
     alarm(8);
     begun=nanos();
     if (!deadline) deadline = begun;
@@ -261,6 +290,20 @@ extern "C" void sm64ds_native_frame_present(std::uint32_t frame) {
     const auto drawStart=nanos();
     ntr::gx_clear_fill(geometry);
     ntr::gx_render(geometry);
+#ifdef NTR_RGDDS
+    // Star selection keeps the DS projection and HUD. Extend its opaque
+    // rear plane across the unused columns before 2D composition and fades.
+    if (scene==4 && ntr::present_w()<ntr::active_w &&
+        ((*reinterpret_cast<volatile std::uint32_t*>(0x04000350) >> 16) & 31)==31) {
+        const int left=ntr::present_x(), right=left+ntr::present_w();
+        const auto clear=ntr::gx_clear_argb();
+        for (int y=0; y<ntr::active_h; ++y) {
+            auto row=geometry.px[y];
+            std::fill(row,row+left,clear);
+            std::fill(row+right,row+ntr::active_w,clear);
+        }
+    }
+#endif
     const auto drawEnd=nanos();
     const bool mainOnTop = (*reinterpret_cast<volatile std::uint16_t *>(0x04000304) & 0x8000) != 0;
 #ifdef SM64DS_COURT

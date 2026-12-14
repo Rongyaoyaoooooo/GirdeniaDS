@@ -361,6 +361,16 @@ public final class MainActivity extends Activity implements DisplayManager.Displ
                             test ? "asmc-court-test.sav" : "asmc-native.sav").getAbsolutePath(), "--interactive");
                 boolean qa = test || castle;
                 playLog = new PlayLog(getFilesDir(),qa);
+                if (!qa) {
+                    try {
+                        android.app.ActivityManager am=getSystemService(android.app.ActivityManager.class);
+                        for (android.app.ApplicationExitInfo info :
+                                am.getHistoricalProcessExitReasons(getPackageName(),0,1)) {
+                            note("last_exit timestamp="+info.getTimestamp()+" reason="+info.getReason()
+                                    +" status="+info.getStatus()+" importance="+info.getImportance());
+                        }
+                    } catch (RuntimeException ignored) { /* Optional OS diagnostics. */ }
+                }
                 File shared=File.createTempFile("video-", ".bin", getCacheDir());
                 try (RandomAccessFile f=new RandomAccessFile(shared,"rw")) {
                     f.setLength(VIDEO_BYTES);
@@ -472,7 +482,10 @@ public final class MainActivity extends Activity implements DisplayManager.Displ
             centerView = touchDown = touchQueued = false;
         }
         engine.removeCallbacks(renderFrame);
-        engine.post(this::stopAudio);
+        engine.post(() -> {
+            stopAudio();
+            note("suspended f="+frames+" workerAlive="+(nativeProcess!=null && nativeProcess.isAlive()));
+        });
         super.onPause();
     }
 
@@ -598,7 +611,7 @@ public final class MainActivity extends Activity implements DisplayManager.Displ
                     eventSize=index.length();
                     events=new FileOutputStream(index,true);
                 }
-                write("[app] start version=0.10.10 qa="+qa);
+                write("[app] start version=0.10.21 qa="+qa);
             } catch (java.io.IOException e) { Log.w("SM64DSNative","Log unavailable",e); }
         }
         private FileOutputStream rotate(String kind,int count) throws java.io.IOException {

@@ -63,6 +63,19 @@ def main():
     if args.rgdds:
         flags.append("-DNTR_RGDDS")
         sources = sources[:10]
+        # Native display capture receives a packed 256x192 SubFramebuffer,
+        # even when the 3D renderer is using a 1280-wide render target.
+        ppu = (ROOT / "port/ntr/ppu.cpp").read_text(encoding="utf-8")
+        start = ppu.index("void ppu_display_capture(")
+        stop = ppu.index("port_caphr_keep(src, SCREEN_W",start)+len("port_caphr_keep(src, SCREEN_W")
+        capture = ppu[start:stop]
+        if capture.count(" * (size_t)SCREEN_W +") != 1:
+            raise RuntimeError("Review the display capture stride")
+        capture = capture.replace(" * (size_t)SCREEN_W +"," * (size_t)w +").replace(
+            "cw, ch, w, h, SCREEN_W,", "cw, ch, w, h, w,").replace(
+            "port_caphr_keep(src, SCREEN_W", "port_caphr_keep(src, w")
+        (output / "ppu.cpp").write_text(ppu[:start]+capture+ppu[stop:],encoding="utf-8")
+        sources[sources.index("port/ntr/ppu.cpp")] = output / "ppu.cpp"
     objects = []
     for index, source in enumerate(sources):
         obj = output / f"graphics-{index:02d}.o"

@@ -73,7 +73,7 @@ def main():
     manifest = {
         "package": "org.girdeniads.rgdds",
         "abi": "arm64-v8a",
-        "stage": "Courtyard, castle, battlefield summit, fortress, slide, character room and selected SDAT music and effects",
+        "stage": "Selected level entries and camera routes tested on RG DDS. Full progression unverified.",
         "engine_build_sha256": hashlib.sha256((ROOT / "android64/build/ilp32/court-build.json").read_bytes()).hexdigest(),
         "apk_sha256": hashlib.sha256(apk.read_bytes()).hexdigest(),
         "native_worker_sha256": hashlib.sha256(library.read_bytes()).hexdigest(),
