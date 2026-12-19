@@ -5,7 +5,7 @@ import re
 import struct
 from compile import ROOT, BUILD
 
-MODULES = [2, 9, 62, 69, 85, 89, 94, 100, 98, 102, 10, 11, 63, 80, 3, 14, 78, 84, 91, 95, 15, 79, 37, 58, 18, 19, 72, 81, 38, 42, 12, 13, 20, 71, 28, 31, 39, 16, 17, 64, 52, 53, 54, 55, 56, 57, 67, 74, 77, 73, 21, 22, 23, 24, 25, 26, 27, 29, 30, 32, 33, 34, 35, 36, 40, 41, 43, 44, 45, 46, 47, 48, 60, 65, 66, 70, 90, 92, 96]
+MODULES = [2, 9, 62, 69, 85, 89, 94, 100, 98, 102, 10, 11, 63, 80, 3, 14, 78, 84, 91, 95, 15, 79, 37, 58, 18, 19, 72, 81, 38, 42, 12, 13, 20, 71, 28, 31, 39, 16, 17, 64, 52, 53, 54, 55, 56, 57, 67, 74, 77, 73, 21, 22, 23, 24, 25, 26, 27, 29, 30, 32, 33, 34, 35, 36, 40, 41, 43, 44, 45, 46, 47, 48, 60, 65, 66, 70, 90, 92, 96, 50, 51, 59]
 
 
 def check(condition, reason):
@@ -237,6 +237,9 @@ def generate(rom, rows, roots=()):
         (46,0x2111500,0x2111560,0x21116e0,0x21111a0),
         (47,0x21119e0,0x2111a58,0x211224c,None),
         (48,0x21115a0,0x2111624,0x2111900,0x21111a0),
+        (50,0x21111c0,0x2111204,0x2111860,None),
+        (51,0x21114a0,0x211150c,0x21118e0,0x21111a0),
+        (59,0x21114c0,0x2111548,0x2111920,0x21111a0),
         (58,0x2111700,0x2111768,0x2111a30,None)):
         label=f'sm64ds_level_{i-8}'
         body=[]
@@ -291,7 +294,7 @@ def generate(rom, rows, roots=()):
                     35:(0x2112044,1), 36:(0x2112a00,1), 40:(0x21111c4,1), 41:(0x2111884,1),
                     43:(0x2111b04,2), 44:(0x2111360,1), 45:(0x2112478,4), 46:(0x2111500,1),
                     47:(0x21119f0,6), 48:(0x21115a0,1), 12:(0x2111bdc,5), 13:(0x21117ec,6),
-                    20:(0x21137e4,5), 54:(0x21111f0,5),
+                    51:(0x21114a4,1), 20:(0x21137e4,5), 54:(0x21111f0,5),
                 }
                 m,count=maps.get(i,(base_at+(4 if i in (38,42) else 0),1))
                 if q in (head+8,head+12):
@@ -470,6 +473,10 @@ def generate(rom, rows, roots=()):
             continue
         at=destinations.get(n,locate(i,a))
         size=f-a
+        # A label on the adjustment word does not split a member pointer.
+        if i==71 and a in (0x2122e74,0x2122e7c,0x2122e84,0x2122e8c):
+            check(a in refs[i] and word(i,at+4)==0,n)
+            size=8
         # Interior labels can denote components, not array boundaries.
         if i==2 and a==0x20ff0d4:size=2*12  # sign translation vectors
         if i==84 and a==0x213030c:size=10*4  # Piranha death particle X/Z
@@ -483,6 +490,14 @@ def generate(rom, rows, roots=()):
             check(skip==8 and count<=256,n)
             size=max(size,skip+8*count)
         spans={
+            # daPicGate_c::BeginWave indexes six front rows, six back
+            # rows and two continuous surfaces. The default at +0x8c
+            # labels row 7 within the array, not the end of the table.
+            (80,0x21277a8):14*0x14,
+            # Independently indexed columns must not rely on adjacent
+            # sections: two Dossunbar assets and four crate offsets.
+            (15,0x2114534):24,(15,0x2114538):20,(15,0x211453c):16,
+            (98,0x213bf60):48,(98,0x213bf64):44,(98,0x213bf68):40,
             (22,0x2113cc8):12,(22,0x2113da4):12,(25,0x2113814):24,
             (27,0x2112ca4):12,(27,0x21138f4):0x34,(27,0x2113a1c):9*12,
             (34,0x2113828):16,(34,0x211389c):20,(34,0x21138b0):20,

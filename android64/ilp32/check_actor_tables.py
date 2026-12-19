@@ -2,6 +2,14 @@
 import re
 
 TABLES = {
+    **{f'data_ov015_{0x2114534+i:08x}':24-i for i in (0,4,8)},
+    **{f'data_ov098_{0x213bf60+i:08x}':48-i for i in (0,4,8)},
+    # Picture grid, environment matrix, texture handles and WaveParams.
+    'data_ov080_02127714':7, 'data_ov080_0212771c':16*4,
+    'data_ov080_0212775c':19*4, 'data_ov080_021277a8':14*20,
+    'data_ov080_02127834':20,
+    'data_ov080_02128688':20, 'data_ov080_0212869c':19*24-20,
+    **{f'data_ov071_{a:08x}':8 for a in range(0x2122e74,0x2122e94,8)},
     'data_ov002_0210abb8':5*2, 'data_ov002_02110a48':5*4,
     # Level-specific resource arrays, including labels split by the original disassembly.
     'data_ov022_02113cc8':12, 'data_ov022_02113da4':12, 'data_ov025_02113814':24,
@@ -38,6 +46,21 @@ def check_tables(text, assembly):
         r'^[ \t]*\w+\s+\w+\s+([0-9a-f]+)\s+\d+[ \t]+.*?court-data\.o:\(\.\w+\.court_(\w+)\)',text,re.M)}
     errors=[f'{n}: need {length}, linked {sizes.get(n)}'
             for n,length in TABLES.items() if sizes.get(n,0)<length]
+    # LoadTexture and the scene reset share a loaded flag inside each
+    # material record. These two labels must alias the same allocation.
+    material={name:int(addr,16) for addr,name in re.findall(
+        r'^[ \t]*([0-9a-f]+)\s+\w+\s+\w+\s+\d+[ \t]+(data_ov080_021286(?:88|9c))$',text,re.M)}
+    if material.get('data_ov080_0212869c') != material.get('data_ov080_02128688',0)+20:
+        errors.append('Picture material flags must start at record offset 20')
+    # Each direct member callback starts with a relocated method and
+    # includes a second 32-bit word for the object pointer adjustment.
+    methods=set(re.findall(r'\.text\.(_ZN\w+)\)',text))
+    callbacks={name for name,method in re.findall(
+        r'^(data_ov\d+_[0-9a-f]+):\n\.word (_ZN\w+)$',assembly,re.M)
+        if method in methods}
+    for name in sorted(callbacks):
+        if sizes.get(name,0)<8:
+            errors.append(f'{name}: truncated member callback, need 8 bytes')
     # An empty callback aliases the next function in the linked worker.
     for name in re.findall(
             r'^[ \t]*\w+[ \t]+\w+[ \t]+0[ \t]+\d+[ \t]+.*?[/\\](d_a[^/\\ ]+\.o:\(\.text\.[^)]+\))',
@@ -55,4 +78,4 @@ def check_tables(text, assembly):
             errors.append(f'{name}: CLPS need {length}, linked {sizes.get(name)}')
     if errors:
         raise ValueError('Incomplete actor tables: '+', '.join(errors))
-    return len(TABLES)+len(headers)
+    return len(set(TABLES)|callbacks)+len(headers)

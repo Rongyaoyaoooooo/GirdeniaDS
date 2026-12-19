@@ -142,6 +142,38 @@ int dActor_c::BeforeRender()"""),
         if (distance == 0x7fffffff || distance > limit) return 0;
     }""")
     ])
+    # Overlay 55 owns the mirror fade. Overlay 8 shares the DS address
+    # but has unrelated storage here. Fade saturates at 0x1ffff.
+    patches.setdefault("src/game/actors/d_a_trs.cpp", []).extend([
+        ("extern int data_ov008_02111b6c;", "extern int data_ov055_02111b6c;"),
+        ("data_ov008_02111b6c == 0x1f000", "data_ov055_02111b6c >= 0x1f000"),
+    ])
+    # Behavior skips both coin matrices outside the DS frustum. Refresh
+    # only the selected model after render culling, without touching collision,
+    # floor probes, shadow submission or the coin's activation timer.
+    patches.setdefault("src/game/actors/d_a_coin.cpp", []).append((
+        """    if (!(flags & 0x10))
+        mCommonModel1.Render(0);
+    else
+        mCommonModel2.Render(0);""",
+        """    dExtCommonModel_c &model = (flags & 0x10) ? mCommonModel2 : mCommonModel1;
+    if (flags & 8) {
+        Matrix4x3_FromRotationY(&model.mat4x3, mAngleY);
+        model.mat4x3.m[9] = mPosX >> 3;
+        model.mat4x3.m[10] = mPosY >> 3;
+        model.mat4x3.m[11] = mPosZ >> 3;
+    }
+    model.Render(0);"""))
+    # These mechanisms advance their rotation before the off-screen
+    # early return. Only rebuild the visual transform for the extra strip.
+    for source, actor, update in (
+        ("obj_rc_guruguru", "daObjRc_Guruguru_c", "UpdateModelPosAndRotY"),
+        ("obj_fl_koma_u", "daObjFl_KomaU_c", "UpdateModelPosAndRotY"),
+        ("obj_kurumajiku", "daObjKurumajiku_c", "UpdateModelTransform"),
+    ):
+        signature = "s32 " + actor + "::Render() {\n"
+        patches.setdefault("src/game/actors/d_a_" + source + ".cpp", []).append((
+            signature, signature + "    if (mFlags & 8) " + update + "();\n"))
     # Trees have their own per-node render test, independent of BeforeRender.
     patches.setdefault("src/game/actors/d_a_tree.cpp", []).extend([
         ("int daTree_c::Render()\n{", """extern bool rgRenderPlanes(dClipper &);
