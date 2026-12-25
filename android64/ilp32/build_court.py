@@ -121,6 +121,8 @@ def main():
                     'decomp/src/game/actors/d_a_coin.cpp',
                     'decomp/src/game/actors/d_a_trs.cpp',
                     'decomp/src/game/actors/d_a_obj_rc_guruguru.cpp',
+                    'decomp/src/game/actors/d_a_krpa.cpp',
+                    'decomp/src/game/actors/d_a_jango.cpp',
                     'decomp/src/game/actors/d_a_obj_fl_koma_u.cpp',
                     'decomp/src/game/actors/d_a_obj_kurumajiku.cpp',
                     'decomp/src/game/actors/d_a_tree.cpp',

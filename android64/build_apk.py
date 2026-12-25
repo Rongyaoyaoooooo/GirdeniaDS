@@ -49,6 +49,8 @@ def main():
     run(["java", "-Xmx192m", "-XX:+UseSerialGC", "-cp", sdk / "lib/d8.jar", "com.android.tools.r8.D8", "--min-api", "30",
          "--lib", android_jar, "--output", output / "dex", *classes])
     with zipfile.ZipFile(unsigned, "a", compression=zipfile.ZIP_DEFLATED) as package:
+        from home_card import add_card
+        add_card(package, "SM64DS", "org.girdeniads.rgdds", "local.rgdds.sm64ds.nativepreview")
         package.write(output / "dex/classes.dex", "classes.dex")
         package.write(library, "lib/arm64-v8a/libsm64ds_worker.so")
         package.write(ROOT / "LICENSE", "assets/licenses/sm64ds-port-MIT.txt")

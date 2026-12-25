@@ -16,6 +16,18 @@ GirdeniaDS 以神游中文版为适配目标，基于 Tango 的 [PC 移植工程
 >
 > **Source only.** Build locally with your own legally obtained iQue Chinese cartridge dump (ASMC revision 0). No ROM, assets or prebuilt APK are distributed.
 
+## Girdenia Home 卡片
+
+神游马力欧 DS 使用 `SM64DS`。本机素材的目标包名为 `local.rgdds.sm64ds.nativepreview`，公开构建会将卡片元数据适配到 `org.girdeniads.rgdds`。两者保留各自的应用数据。
+
+将环境变量 `GIRDENIA_CARDS` 设为本机素材根目录的绝对路径，也可以在用户目录的 `.girdenia/cards-root.txt` 中写入这条路径（UTF-8）。环境变量优先。每款游戏的目录结构为 `<根目录>/<代号>/girdenia/`，只读取 `card.json`、`icon.png`、`upper.png`、`scene.json` 和 `sound.wav`。请将素材留在源码树外。
+
+构建会在签名前把这五个文件写入 APK 的 `assets/girdenia/`。未配置素材根目录时沿用普通构建。配置后若文件缺失、包名不匹配或超出桌面读取上限，打包会报错。固定三维标题采用 format 2 单帧场景，轨道设置 `billboard: true`，不设旋转支点。可用 `jar tf game.apk` 检查路径。
+
+## 0.10.27 开发预览
+
+同步宽屏边缘物体剔除、八方向相机中心、飞行嘿呵击倒状态、沙漠飞鸟的星星碰撞和火焰敌人动画表修复。完整通关仍未验证。
+
 ## 0.10.24 开发预览
 
 - 补全迷失洞窟入口水银和其他画框共用的波纹参数，增加构建时的表长检查。砰砰要塞机关资源和木箱搬运偏移也改为按完整数据范围读取。

@@ -493,11 +493,16 @@ def generate(rom, rows, roots=()):
             # daPicGate_c::BeginWave indexes six front rows, six back
             # rows and two continuous surfaces. The default at +0x8c
             # labels row 7 within the array, not the end of the table.
-            (80,0x21277a8):14*0x14,
             # Independently indexed columns must not rely on adjacent
             # sections: two Dossunbar assets and four crate offsets.
             (15,0x2114534):24,(15,0x2114538):20,(15,0x211453c):16,
             (98,0x213bf60):48,(98,0x213bf64):44,(98,0x213bf68):40,
+            # Keronpa embeds two BCA files in overlay 70. Ambiguous
+            # labels fall inside the sample arrays. The second bone
+            # uses scale index 99/70, and idle Y starts at index 1.
+            (70,0x21227d8):100*4,(70,0x2122968):101*4,
+            (70,0x21226bc):71*4,
+            (80,0x21277a8):14*0x14,
             (22,0x2113cc8):12,(22,0x2113da4):12,(25,0x2113814):24,
             (27,0x2112ca4):12,(27,0x21138f4):0x34,(27,0x2113a1c):9*12,
             (34,0x2113828):16,(34,0x211389c):20,(34,0x21138b0):20,

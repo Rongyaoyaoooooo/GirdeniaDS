@@ -209,6 +209,23 @@ bool PlaySub(unsigned int a, unsigned int b, unsigned int c, int d, bool e) {"""
     if os.environ.get("RGDDS_DUAL_STICK") == "1":
         from dual_stick import add_patches
         add_patches(patches)
+        # Clang otherwise inlines a non-returning defeat path into
+        # the knocked state and can fall through into the next function.
+        patches['src/game/actors/d_a_propeller_heyho.cpp'] = [
+            ('    c->KillAndTrackInDeathTable();\n}', '    c->KillAndTrackInDeathTable();\n    return 1;\n}')]
+        # Airborne side contact with the star carrier in Shifting Sand Land.
+        # Require a real body hit, not proximity, a hat or a silver star.
+        patches['src/game/actors/d_a_jango.cpp'] = [(
+            '            if (BumpedUnderneathByPlayer(*pl) == 1 ||',
+            """            const bool starContact = gCurrentSublevel == 0x10 &&
+                mCarriedItem == CARRIES_STAR && mHeldActorID != 0 && mSilverStarFlag != 2 &&
+                (fl & 0x400000) && pl->mIsAirborne && !pl->mIsVanish && !IsNoControl(pl);
+            if (starContact || BumpedUnderneathByPlayer(*pl) == 1 ||""")]
+        # Keep the one-shot end sentinel for ExecuteSpit, but sample
+        # the final scale value instead of reading beyond the curve.
+        patches['src/game/actors/d_a_krpa.cpp'] = [(
+            '    return this->frames[this->cursor];',
+            '    return frames[cursor < count ? cursor : count - 1];')]
         patches['include/daPropeller_Heyho_c.h'] = [('virtual ~daPropeller_Heyho_c()', 'daPropeller_Heyho_c() : mHomePos() {}\n    virtual ~daPropeller_Heyho_c()')]
         # The old ARM compiler forwarded r2. Clang needs the explicit flag argument.
         patches['src/game/actors/d_a_kpa.cpp'] = [(

@@ -4,6 +4,11 @@ import re
 TABLES = {
     **{f'data_ov015_{0x2114534+i:08x}':24-i for i in (0,4,8)},
     **{f'data_ov098_{0x213bf60+i:08x}':48-i for i in (0,4,8)},
+    # Keronpa idle and spit bone tracks, plus the separate pulse curves.
+    'data_ov070_021227d8':100*4, 'data_ov070_02122968':101*4,
+    'data_ov070_021226bc':71*4, 'data_ov070_0212262c':71*2,
+    'data_ov070_0212259c':2*36, 'data_ov070_021225e4':2*36,
+    'data_ov070_02122404':100*4, 'data_ov070_021222e8':71*4,
     # Picture grid, environment matrix, texture handles and WaveParams.
     'data_ov080_02127714':7, 'data_ov080_0212771c':16*4,
     'data_ov080_0212775c':19*4, 'data_ov080_021277a8':14*20,

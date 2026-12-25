@@ -131,13 +131,26 @@ bool rgRenderPlanes(dClipper &copy) {
 
 int dActor_c::BeforeRender()"""),
         ("""    if ((flags & 0x20) || ((flags & 8) && (flags & 2)))
-        return 0;""", """    if (flags & 0x20) return 0;
+        return 0;""", """    // AfterInitResources sets 0x38 and the stock outside-frustum path
+    // only ORs in 0x18. Bit 0x20 can therefore survive until the first
+    // 4:3 hit even in a visible room. Never reveal a hidden room.
+    if (flags & 0x20) {
+        if (!(flags & 8) || !(flags & 2) || mCamSpacePosX == 0x7fffffff ||
+            (mAreaId >= 0 && !IsAreaShowing(mAreaId))) return 0;
+    }
     if ((flags & 8) && (flags & 2)) {
-        if (mClipRadius <= 0 || (mClipResult & 1)) return 0;
-        u8 plane = mClipResult;
+        if (mClipRadius <= 0) return 0;
         dClipper wide(data_0209f43c);
         if (!rgRenderPlanes(wide)) return 0;
-        int distance = wide.ClipSphere(mCamSpacePos, mClipRadius, &plane);
+        // Behavior sampled the previous view. Reproject with this frame's
+        // camera, including after a rapid turn or a vertical pitch change.
+        Vector3 world, eye;
+        world.x = mPosX >> 3;
+        world.y = (mPosY + mClipOffsetY) >> 3;
+        world.z = mPosZ >> 3;
+        MTX_MultVec43(&world, &data_0209b3ec, &eye);
+        u8 plane = mClipResult;
+        int distance = wide.ClipSphere(eye, mClipRadius, &plane);
         int limit = data_0209f274 ? mClipDistance << 1 : mClipDistance;
         if (distance == 0x7fffffff || distance > limit) return 0;
     }""")
@@ -250,11 +263,12 @@ void dCamera_c::Mode8DirectionsCamera(CamViewObj *view) {"""),
         vsrc.y = -FX_MUL(tbl[0], FX_SinIdx(idx));
         vsrc.z = FX_MUL(tbl[0], FX_CosIdx(idx));
     }
-    // Keep the eye and focus on the same pivot. The DS eight-way path
-    // approaches the eye in world space while the focus leads the player.
-    // That changes the displayed heading even when mAngleY is constant.
+    // The eight-way focus can lead the player by several hundred units.
+    // Orbit the player's XZ, retaining the stage's vertical tracking.
     if (analog) {
-        Vec3_RotateYAndTranslate(&pos.x, &lookAt.x, mEasedAngleY, &vsrc.x);
+        lookAt.x = vin.x;
+        lookAt.z = vin.z;
+        Vec3_RotateYAndTranslate(&pos.x, &vin.x, mEasedAngleY, &vsrc.x);
         mAngleY = mEasedAngleY;
         mInputYawLag = 0;
         return;
